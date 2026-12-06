@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 126 52" fill="none">
+  <text
+    x="2"
+    y="36"
+    font-family="Cormorant Garamond, Georgia, 'Times New Roman', serif"
+    font-size="40"
+    font-weight="600"
+    letter-spacing="2.5"
+    fill="#813A54"
+  >Elaré</text>
+  <line x1="4" y1="44" x2="112" y2="44" stroke="#B65D78" stroke-width="1" stroke-opacity="0.6" />
+  <polygon points="58,41.6 60.6,44 58,46.4 55.4,44" fill="#813A54" />
+</svg>

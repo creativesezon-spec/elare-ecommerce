@@ -1,0 +1,38 @@
+{
+  "name": "elare-ecommerce",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Elaré — Premium Cosmetics E-Commerce Website with Glassmorphism Authentication and Progressive Security",
+  "scripts": {
+    "dev": "concurrently -n \"SERVER,CLIENT\" -c \"magenta,pink\" \"node server/server.js\" \"vite\"",
+    "dev:server": "node --watch server/server.js",
+    "dev:client": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "start": "node server/server.js",
+    "db:init": "node server/config/initDb.js",
+    "test:security": "node server/tests/security.test.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "framer-motion": "^15.0.0",
+    "helmet": "^8.0.0",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-router-dom": "^7.1.5"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "vite": "^6.1.0"
+  },
+  "overrides": {
+    "rollup": "npm:@rollup/wasm-node@^4.34.0"
+  }
+}
