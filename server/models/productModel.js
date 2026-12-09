@@ -109,7 +109,9 @@ export function listProducts(
     `)
     .all(...params);
 
-  const enriched = attachImagesToProducts(db, rows.map(formatProductRow));
+  const enriched = attachImagesToProducts(db, rows.map(formatProductRow), {
+    includeInactiveVariants: includeUnpublished,
+  });
   return includeUnpublished ? enriched : applyActivePromotions(db, enriched);
 }
 
@@ -136,7 +138,9 @@ export function findProductBySlugOrId(db, slugOrId, { includeUnpublished = false
     `)
     .all(row.id);
 
-  const withImages = attachImagesToProducts(db, [formatProductRow(row)]);
+  const withImages = attachImagesToProducts(db, [formatProductRow(row)], {
+    includeInactiveVariants: includeUnpublished,
+  });
   const [enriched] = includeUnpublished ? withImages : applyActivePromotions(db, withImages);
 
   return {
@@ -327,7 +331,63 @@ export function getRecommendedProducts(db, userId, limit = 4) {
   };
 }
 
-export function attachImagesToProducts(db, products) {
+export function resolveProductVariant(
+  db,
+  productId,
+  { variantId = null, selectedVariant = '', allowInactive = false } = {}
+) {
+  const activeClause = allowInactive ? '' : 'AND is_active = 1';
+  if (variantId) {
+    const byId = db
+      .prepare(`SELECT * FROM product_variants WHERE id = ? AND product_id = ? ${activeClause}`)
+      .get(Number(variantId), productId);
+    if (byId) return byId;
+  }
+  const cleanName = String(selectedVariant || '').trim();
+  if (cleanName) {
+    const byName = db
+      .prepare(
+        `SELECT * FROM product_variants
+         WHERE product_id = ? ${activeClause}
+           AND (LOWER(variant_name) = LOWER(?) OR LOWER(shade_name) = LOWER(?) OR LOWER(sku) = LOWER(?))
+         LIMIT 1`
+      )
+      .get(productId, cleanName, cleanName, cleanName);
+    if (byName) return byName;
+  }
+  return null;
+}
+
+export function syncProductAggregateStock(db, productId) {
+  const activeVariants = db
+    .prepare(
+      'SELECT variant_name, stock, is_active FROM product_variants WHERE product_id = ? ORDER BY sort_order ASC, id ASC'
+    )
+    .all(productId);
+  if (activeVariants.length === 0) return null;
+
+  const enabled = activeVariants.filter((v) => v.is_active === 1);
+  const totalStock = enabled.reduce((sum, v) => sum + Math.max(0, Number(v.stock || 0)), 0);
+  const names = (enabled.length > 0 ? enabled : activeVariants).map((v) => v.variant_name);
+
+  db.prepare(`
+    UPDATE products
+    SET stock = ?,
+        variations_json = ?,
+        shade_or_size = COALESCE(NULLIF(?, ''), shade_or_size),
+        status = CASE
+          WHEN ? <= 0 AND status = 'active' THEN 'out_of_stock'
+          WHEN ? > 0 AND status = 'out_of_stock' THEN 'active'
+          ELSE status
+        END,
+        updated_at = datetime('now')
+    WHERE id = ?
+  `).run(totalStock, JSON.stringify(names), names[0] || '', totalStock, totalStock, productId);
+
+  return totalStock;
+}
+
+export function attachImagesToProducts(db, products, { includeInactiveVariants = false } = {}) {
   if (!Array.isArray(products) || products.length === 0) return products;
 
   const allImages = db
@@ -347,16 +407,78 @@ export function attachImagesToProducts(db, products) {
     });
   }
 
+  const variantWhere = includeInactiveVariants ? '' : 'WHERE is_active = 1';
+  const allVariants = db
+    .prepare(
+      `SELECT * FROM product_variants ${variantWhere} ORDER BY product_id ASC, sort_order ASC, id ASC`
+    )
+    .all();
+
+  const allVariantImages = db
+    .prepare(
+      'SELECT * FROM product_variant_images ORDER BY variant_id ASC, sort_order ASC, id ASC'
+    )
+    .all();
+
+  const varImagesMap = new Map();
+  for (const vi of allVariantImages) {
+    if (!varImagesMap.has(vi.variant_id)) varImagesMap.set(vi.variant_id, []);
+    varImagesMap.get(vi.variant_id).push({
+      id: vi.id,
+      variantId: vi.variant_id,
+      url: vi.image_url,
+      imageType: vi.image_type,
+      altText: vi.alt_text,
+      isPrimary: Boolean(vi.is_primary),
+      sortOrder: vi.sort_order,
+    });
+  }
+
+  const variantsByProd = new Map();
+  for (const v of allVariants) {
+    if (!variantsByProd.has(v.product_id)) variantsByProd.set(v.product_id, []);
+    variantsByProd.get(v.product_id).push({
+      id: v.id,
+      productId: v.product_id,
+      variantName: v.variant_name,
+      shadeName: v.shade_name,
+      shadeDescription: v.shade_description || '',
+      sku: v.sku || '',
+      swatchColor: v.swatch_color || '#B65D78',
+      finishType: v.finish_type || '',
+      price: v.price !== null && v.price !== undefined ? Number(v.price) : null,
+      stock: Number(v.stock ?? 0),
+      lowStockThreshold: Number(v.low_stock_threshold ?? 10),
+      isActive: Boolean(v.is_active),
+      sortOrder: Number(v.sort_order ?? 0),
+      productImageUrl: v.product_image_url || '',
+      swatchImageUrl: v.swatch_image_url || '',
+      textureImageUrl: v.texture_image_url || '',
+      applicationImageUrl: v.application_image_url || '',
+      swatchPosX: v.swatch_pos_x !== null && v.swatch_pos_x !== undefined ? Number(v.swatch_pos_x) : null,
+      swatchPosY: v.swatch_pos_y !== null && v.swatch_pos_y !== undefined ? Number(v.swatch_pos_y) : null,
+      swatchAngle: v.swatch_angle !== null && v.swatch_angle !== undefined ? Number(v.swatch_angle) : -42,
+      images: varImagesMap.get(v.id) || [],
+    });
+  }
+
   return products.map((prod) => {
     const rows = grouped.get(prod.id);
     const images =
       rows && rows.length > 0
         ? rows
         : [{ id: 0, url: prod.imageUrl, viewLabel: 'Front View', sortOrder: 0 }];
+    const variants = (variantsByProd.get(prod.id) || []).map((v) => ({
+      ...v,
+      effectivePrice: v.price !== null ? v.price : Number(prod.price),
+      originalPrice: prod.originalPrice || null,
+      discountPercent: prod.discountPercent || 0,
+    }));
     return {
       ...prod,
       images,
       galleryUrls: images.map((i) => i.url),
+      variants,
     };
   });
 }
@@ -403,12 +525,39 @@ export function applyActivePromotions(db, products) {
 
     const listOrigin = prod.originalPrice && prod.originalPrice > bestPrice ? prod.originalPrice : basePrice;
     const discountPct = Math.round(((listOrigin - bestPrice) / listOrigin) * 100);
+    const updatedVariants = Array.isArray(prod.variants)
+      ? prod.variants.map((v) => {
+          const vBase = v.price !== null ? Number(v.price) : basePrice;
+          let vDiscounted = vBase;
+          for (const promo of activePromos) {
+            const matches =
+              promo.scope_type === 'all' ||
+              (promo.scope_type === 'product' && Number(promo.product_id) === Number(prod.id)) ||
+              (promo.scope_type === 'category' && promo.category_slug === prod.categorySlug);
+            if (!matches) continue;
+            const cand =
+              promo.discount_type === 'percentage'
+                ? Math.max(1, Math.round(vBase * (1 - promo.discount_value / 100)))
+                : Math.max(1, Number((vBase - promo.discount_value).toFixed(2)));
+            if (cand < vDiscounted) vDiscounted = cand;
+          }
+          const vOrig = vDiscounted < vBase ? vBase : null;
+          return {
+            ...v,
+            effectivePrice: vDiscounted,
+            originalPrice: vOrig,
+            discountPercent: vOrig ? Math.round(((vOrig - vDiscounted) / vOrig) * 100) : 0,
+          };
+        })
+      : prod.variants;
+
     return {
       ...prod,
       price: bestPrice,
       originalPrice: listOrigin,
       discountPercent: Math.max(prod.discountPercent || 0, discountPct),
       activePromotionName: appliedPromo,
+      variants: updatedVariants,
     };
   });
 }
@@ -453,6 +602,7 @@ export function formatProductRow(row) {
     lowStockThreshold: row.low_stock_threshold ?? 10,
     status: row.status || (row.stock <= 0 ? 'out_of_stock' : 'active'),
     imageUrl: row.image_url,
+    swatchCompositionImage: row.swatch_composition_image || '',
     galleryUrls: gallery,
     isFeatured: Boolean(row.is_featured),
     isBestseller: Boolean(row.is_bestseller),

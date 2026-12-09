@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import { createNotification } from './userModel.js';
 import { createAdminNotification } from './auditModel.js';
-import { applyActivePromotions } from './productModel.js';
+import {
+  applyActivePromotions,
+  resolveProductVariant,
+  syncProductAggregateStock,
+} from './productModel.js';
 
 const phpCurrencyFormatter = new Intl.NumberFormat('en-PH', {
   style: 'currency',
@@ -50,7 +54,7 @@ export function createOrder(
   { userId, items, shipping, deliveryMethod = 'standard', paymentMethod = 'cod' }
 ) {
   const getProduct = db.prepare(
-    'SELECT id, name, category_slug, price, stock, low_stock_threshold, status, image_url, shade_or_size FROM products WHERE id = ?'
+    'SELECT id, name, sku, category_slug, price, stock, low_stock_threshold, status, image_url, shade_or_size FROM products WHERE id = ?'
   );
 
   const delivery =
@@ -68,33 +72,67 @@ export function createOrder(
       if (!product || !['active', 'out_of_stock'].includes(product.status)) {
         throw new Error(`Product #${item.productId} is unavailable.`);
       }
-      if (product.stock < item.quantity) {
-        throw new Error(`Insufficient stock for ${product.name} (${product.stock} remaining).`);
+
+      const hasVariants = db
+        .prepare('SELECT id FROM product_variants WHERE product_id = ? AND is_active = 1 LIMIT 1')
+        .get(product.id);
+      let resolvedVar = resolveProductVariant(db, product.id, {
+        variantId: item.variantId,
+        selectedVariant: item.selectedVariant,
+      });
+      if (item.variantId && !resolvedVar) {
+        throw new Error(`Selected variant for ${product.name} is no longer available.`);
       }
+      if (!resolvedVar && hasVariants) {
+        resolvedVar = db
+          .prepare('SELECT * FROM product_variants WHERE product_id = ? AND is_active = 1 ORDER BY sort_order ASC, id ASC LIMIT 1')
+          .get(product.id);
+      }
+
+      const activeStock = resolvedVar ? Number(resolvedVar.stock ?? 0) : Number(product.stock ?? 0);
+      const variantLabel = resolvedVar
+        ? resolvedVar.variant_name
+        : item.selectedVariant || product.shade_or_size;
+
+      if (activeStock < item.quantity) {
+        throw new Error(
+          `Insufficient stock for ${product.name}${variantLabel ? ` (${variantLabel})` : ''} (${activeStock} remaining).`
+        );
+      }
+
+      const baseUnitPrice =
+        resolvedVar && resolvedVar.price !== null && resolvedVar.price !== undefined
+          ? Number(resolvedVar.price)
+          : Number(product.price);
 
       const [priced] = applyActivePromotions(db, [
         {
           id: product.id,
           categorySlug: product.category_slug,
-          price: product.price,
+          price: baseUnitPrice,
           originalPrice: null,
           discountPercent: 0,
         },
       ]);
       const unitPrice = priced.price;
-      const lineDiscount = Math.max(0, (product.price - unitPrice) * item.quantity);
+      const lineDiscount = Math.max(0, (baseUnitPrice - unitPrice) * item.quantity);
       totalDiscount += lineDiscount;
       subtotal += unitPrice * item.quantity;
 
       resolvedItems.push({
         productId: product.id,
+        variantId: resolvedVar ? resolvedVar.id : null,
+        variantSku: resolvedVar ? (resolvedVar.sku || product.sku) : product.sku,
         productName: product.name,
-        productImage: product.image_url,
-        selectedVariant: item.selectedVariant || product.shade_or_size,
+        productImage: (resolvedVar && resolvedVar.product_image_url) || product.image_url,
+        selectedVariant: variantLabel,
+        shadeName: resolvedVar ? resolvedVar.shade_name : variantLabel,
         unitPrice,
         quantity: item.quantity,
-        previousStock: product.stock,
-        threshold: product.low_stock_threshold ?? 10,
+        previousStock: activeStock,
+        threshold: resolvedVar
+          ? resolvedVar.low_stock_threshold ?? 8
+          : product.low_stock_threshold ?? 10,
       });
     }
 
@@ -155,10 +193,18 @@ export function createOrder(
     const orderId = orderInsert.lastInsertRowid;
 
     const insertItem = db.prepare(`
-      INSERT INTO order_items (order_id, product_id, product_name, product_image, selected_variant, unit_price, quantity)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO order_items (
+        order_id, product_id, variant_id, variant_sku,
+        product_name, product_image, selected_variant, shade_name, unit_price, quantity
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    const atomicDecrementStock = db.prepare(`
+    const atomicDecrementVariantStock = db.prepare(`
+      UPDATE product_variants
+      SET stock = stock - ?,
+          updated_at = datetime('now')
+      WHERE id = ? AND stock >= ?
+    `);
+    const atomicDecrementProductStock = db.prepare(`
       UPDATE products
       SET stock = stock - ?,
           status = CASE WHEN stock - ? <= 0 THEN 'out_of_stock' ELSE status END,
@@ -166,47 +212,54 @@ export function createOrder(
       WHERE id = ? AND stock >= ?
     `);
     const checkMovement = db.prepare(
-      "SELECT id FROM stock_movements WHERE order_id = ? AND product_id = ? AND movement_type = 'sale_deduction'"
+      "SELECT id FROM stock_movements WHERE order_id = ? AND product_id = ? AND COALESCE(variant_id, 0) = ? AND movement_type = 'sale_deduction'"
     );
     const insertMovement = db.prepare(`
       INSERT INTO stock_movements (
-        product_id, movement_type, previous_stock, quantity_delta, new_stock,
+        product_id, variant_id, movement_type, previous_stock, quantity_delta, new_stock,
         reason, reference_number, notes, admin_name, order_id
-      ) VALUES (?, 'sale_deduction', ?, ?, ?, 'Customer Order Placed', ?, ?, 'Checkout System', ?)
+      ) VALUES (?, ?, 'sale_deduction', ?, ?, ?, 'Customer Order Placed', ?, ?, 'Checkout System', ?)
     `);
 
     for (const ri of resolvedItems) {
       insertItem.run(
         orderId,
         ri.productId,
+        ri.variantId,
+        ri.variantSku || '',
         ri.productName,
         ri.productImage,
         ri.selectedVariant,
+        ri.shadeName || '',
         ri.unitPrice,
         ri.quantity
       );
 
-      // Guard against overselling or duplicate deduction for the same order
-      const alreadyDeducted = checkMovement.get(orderId, ri.productId);
+      // Guard against overselling or duplicate deduction for the same order + variant
+      const alreadyDeducted = checkMovement.get(orderId, ri.productId, ri.variantId || 0);
       if (!alreadyDeducted) {
-        const resUpdate = atomicDecrementStock.run(
-          ri.quantity,
-          ri.quantity,
-          ri.productId,
-          ri.quantity
-        );
-        if (resUpdate.changes !== 1) {
-          throw new Error(`Insufficient stock remaining for ${ri.productName}.`);
+        if (ri.variantId) {
+          const vUpdate = atomicDecrementVariantStock.run(ri.quantity, ri.variantId, ri.quantity);
+          if (vUpdate.changes !== 1) {
+            throw new Error(`Insufficient stock remaining for ${ri.productName} (${ri.selectedVariant}).`);
+          }
+          syncProductAggregateStock(db, ri.productId);
+        } else {
+          const pUpdate = atomicDecrementProductStock.run(ri.quantity, ri.quantity, ri.productId, ri.quantity);
+          if (pUpdate.changes !== 1) {
+            throw new Error(`Insufficient stock remaining for ${ri.productName}.`);
+          }
         }
 
         const newStock = ri.previousStock - ri.quantity;
         insertMovement.run(
           ri.productId,
+          ri.variantId,
           ri.previousStock,
           -ri.quantity,
           newStock,
           orderNumber,
-          `Sold ${ri.quantity} unit(s) in order ${orderNumber}`,
+          `Sold ${ri.quantity} unit(s) of ${ri.selectedVariant || ri.productName} in order ${orderNumber}`,
           orderId
         );
 
@@ -214,8 +267,8 @@ export function createOrder(
           createAdminNotification(db, {
             category: 'inventory',
             severity: 'danger',
-            title: `Out of Stock: ${ri.productName}`,
-            message: `${ri.productName} has reached 0 units after order ${orderNumber}. Restock recommended.`,
+            title: `Out of Stock: ${ri.productName} (${ri.selectedVariant})`,
+            message: `${ri.productName} (${ri.selectedVariant}) reached 0 units after order ${orderNumber}.`,
             linkUrl: '/admin/inventory',
             targetRole: 'inventory_manager',
           });
@@ -224,7 +277,7 @@ export function createOrder(
             category: 'inventory',
             severity: 'warning',
             title: `Low Stock Alert: ${ri.productName}`,
-            message: `Low Stock Alert: ${ri.productName} has only ${newStock} unit(s) remaining.`,
+            message: `Low Stock Alert: ${ri.productName} (${ri.selectedVariant}) has only ${newStock} unit(s) remaining.`,
             linkUrl: '/admin/inventory',
             targetRole: 'inventory_manager',
           });
@@ -316,7 +369,7 @@ export function cancelOrderForUser(db, orderNumber, userId) {
   }
 
   const items = db
-    .prepare('SELECT product_id, quantity FROM order_items WHERE order_id = ?')
+    .prepare('SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = ?')
     .all(order.id);
 
   db.exec('BEGIN IMMEDIATE');
@@ -326,6 +379,10 @@ export function cancelOrderForUser(db, orderNumber, userId) {
     ).run(order.id, userId);
 
     const getCurProd = db.prepare('SELECT stock FROM products WHERE id = ?');
+    const getCurVar = db.prepare('SELECT stock FROM product_variants WHERE id = ?');
+    const restoreVarStock = db.prepare(
+      "UPDATE product_variants SET stock = stock + ?, updated_at = datetime('now') WHERE id = ?"
+    );
     const restoreStock = db.prepare(`
       UPDATE products
       SET stock = stock + ?,
@@ -335,15 +392,23 @@ export function cancelOrderForUser(db, orderNumber, userId) {
     `);
     const insRestoreMov = db.prepare(`
       INSERT INTO stock_movements (
-        product_id, movement_type, previous_stock, quantity_delta, new_stock,
+        product_id, variant_id, movement_type, previous_stock, quantity_delta, new_stock,
         reason, reference_number, notes, admin_name, order_id
-      ) VALUES (?, 'cancellation_restore', ?, ?, ?, 'Customer Order Cancelled', ?, ?, 'Order System', ?)
+      ) VALUES (?, ?, 'cancellation_restore', ?, ?, ?, 'Customer Order Cancelled', ?, ?, 'Order System', ?)
     `);
     for (const item of items) {
-      const before = getCurProd.get(item.product_id)?.stock ?? 0;
-      restoreStock.run(item.quantity, item.quantity, item.product_id);
+      let before = 0;
+      if (item.variant_id) {
+        before = getCurVar.get(item.variant_id)?.stock ?? 0;
+        restoreVarStock.run(item.quantity, item.variant_id);
+        syncProductAggregateStock(db, item.product_id);
+      } else {
+        before = getCurProd.get(item.product_id)?.stock ?? 0;
+        restoreStock.run(item.quantity, item.quantity, item.product_id);
+      }
       insRestoreMov.run(
         item.product_id,
+        item.variant_id || null,
         before,
         item.quantity,
         before + item.quantity,
@@ -433,9 +498,12 @@ function formatOrder(order, items) {
     items: items.map((i) => ({
       id: i.id,
       productId: i.product_id,
+      variantId: i.variant_id || null,
+      variantSku: i.variant_sku || '',
       productName: i.product_name,
       productImage: i.product_image,
       selectedVariant: i.selected_variant || '',
+      shadeName: i.shade_name || i.selected_variant || '',
       unitPrice: Number(i.unit_price),
       quantity: i.quantity,
     })),

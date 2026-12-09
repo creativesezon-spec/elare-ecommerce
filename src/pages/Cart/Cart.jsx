@@ -68,7 +68,7 @@ export default function Cart() {
                   />
                   <div style={{ flex: 1, minWidth: 180 }}>
                     <Link
-                      to={`/product/${item.slug}`}
+                      to={`/product/${item.slug}${item.variantId ? `?variant=${item.variantId}` : ''}`}
                       style={{
                         fontFamily: 'var(--font-display)',
                         fontSize: '1.35rem',
@@ -79,11 +79,25 @@ export default function Cart() {
                     </Link>
                     <div
                       style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 6,
                         fontSize: '0.84rem',
                         color: 'var(--color-muted-text)',
                       }}
                     >
-                      {item.shadeOrSize}
+                      {item.swatchColor && (
+                        <span
+                          className="elare-swatch-mini-dot"
+                          style={{ backgroundColor: item.swatchColor }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>{item.shadeOrSize}</span>
+                      {item.variantSku && (
+                        <span style={{ opacity: 0.72 }}>&bull; {item.variantSku}</span>
+                      )}
                     </div>
                     <div
                       style={{

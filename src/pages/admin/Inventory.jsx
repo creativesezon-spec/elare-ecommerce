@@ -29,6 +29,7 @@ export default function Inventory() {
 
   const [restockModal, setRestockModal] = useState(null);
   const [restockForm, setRestockForm] = useState({
+    variantId: '',
     quantity: 20,
     supplier: 'Elaré Maison Lab',
     referenceNumber: '',
@@ -37,6 +38,7 @@ export default function Inventory() {
 
   const [adjustModal, setAdjustModal] = useState(null);
   const [adjustForm, setAdjustForm] = useState({
+    variantId: '',
     delta: -1,
     reason: ADJUSTMENT_REASONS[0],
     notes: '',
@@ -63,6 +65,7 @@ export default function Inventory() {
     try {
       const res = await adminService.restock({
         productId: restockModal.id,
+        variantId: restockForm.variantId ? Number(restockForm.variantId) : null,
         quantity: Number(restockForm.quantity),
         supplier: restockForm.supplier,
         referenceNumber: restockForm.referenceNumber,
@@ -81,6 +84,7 @@ export default function Inventory() {
     try {
       const res = await adminService.adjustStock({
         productId: adjustModal.id,
+        variantId: adjustForm.variantId ? Number(adjustForm.variantId) : null,
         delta: Number(adjustForm.delta),
         reason: adjustForm.reason,
         notes: adjustForm.notes,
@@ -98,11 +102,42 @@ export default function Inventory() {
   const columns = [
     {
       key: 'product',
-      label: 'Product',
+      label: 'Product & Variants',
       render: (r) => (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <img src={r.imageUrl} alt="" style={{ width: 38, height: 38, borderRadius: 6, objectFit: 'cover' }} />
-          <strong>{r.name}</strong>
+          <div>
+            <strong>{r.name}</strong>
+            {Array.isArray(r.variants) && r.variants.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                {r.variants.map((v) => (
+                  <span
+                    key={v.id}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      fontSize: '0.7rem',
+                      padding: '1px 6px',
+                      borderRadius: 999,
+                      background: v.stock <= 0 ? '#fdecef' : v.stock <= v.lowStockThreshold ? '#fff4e5' : '#f7f2f4',
+                      color: v.stock <= 0 ? '#a12344' : v.stock <= v.lowStockThreshold ? '#9c5320' : '#4a3740',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: '50%',
+                        background: v.swatchColor || '#B65D78',
+                      }}
+                    />
+                    {v.shadeName}: {v.stock}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       ),
     },
@@ -144,7 +179,8 @@ export default function Inventory() {
               type="button"
               className="btn btn-primary btn-sm"
               onClick={() => {
-                setRestockForm({ quantity: 20, supplier: 'Elaré Maison Lab', referenceNumber: '', notes: '' });
+                const firstVarId = r.variants?.[0]?.id ? String(r.variants[0].id) : '';
+                setRestockForm({ variantId: firstVarId, quantity: 20, supplier: 'Elaré Maison Lab', referenceNumber: '', notes: '' });
                 setRestockModal(r);
               }}
             >
@@ -154,7 +190,8 @@ export default function Inventory() {
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={() => {
-                setAdjustForm({ delta: -1, reason: ADJUSTMENT_REASONS[0], notes: '' });
+                const firstVarId = r.variants?.[0]?.id ? String(r.variants[0].id) : '';
+                setAdjustForm({ variantId: firstVarId, delta: -1, reason: ADJUSTMENT_REASONS[0], notes: '' });
                 setAdjustModal(r);
               }}
             >
@@ -211,9 +248,25 @@ export default function Inventory() {
         open={Boolean(restockModal)}
         onClose={() => setRestockModal(null)}
         title={`Add New Stock — ${restockModal?.name || ''}`}
-        subtitle={`SKU: ${restockModal?.sku || ''} • Current Stock: ${restockModal?.stock ?? 0} units`}
+        subtitle={`SKU: ${restockModal?.sku || ''} • Product Total Stock: ${restockModal?.stock ?? 0} units`}
       >
         <form onSubmit={handleRestock} style={{ display: 'grid', gap: 12 }}>
+          {Array.isArray(restockModal?.variants) && restockModal.variants.length > 0 && (
+            <div className="form-field">
+              <label className="form-label">Shade / Variant to Restock *</label>
+              <select
+                className="form-select"
+                value={restockForm.variantId}
+                onChange={(e) => setRestockForm((p) => ({ ...p, variantId: e.target.value }))}
+              >
+                {restockModal.variants.map((v) => (
+                  <option key={v.id} value={String(v.id)}>
+                    {v.variantName} ({v.sku || 'No SKU'}) — Current Stock: {v.stock}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="two-col-inputs">
             <div className="form-field">
               <label className="form-label">Quantity Received *</label>
@@ -232,7 +285,12 @@ export default function Inventory() {
               <input
                 className="form-input"
                 readOnly
-                value={`${(restockModal?.stock ?? 0) + (Number(restockForm.quantity) || 0)} units`}
+                value={`${
+                  ((restockForm.variantId &&
+                    restockModal?.variants?.find((v) => String(v.id) === String(restockForm.variantId))?.stock) ??
+                    restockModal?.stock ??
+                    0) + (Number(restockForm.quantity) || 0)
+                } units`}
               />
             </div>
           </div>
@@ -279,9 +337,25 @@ export default function Inventory() {
         open={Boolean(adjustModal)}
         onClose={() => setAdjustModal(null)}
         title={`Manual Stock Adjustment — ${adjustModal?.name || ''}`}
-        subtitle={`Current Stock: ${adjustModal?.stock ?? 0} units. Every adjustment requires an audit reason.`}
+        subtitle={`Product Total Stock: ${adjustModal?.stock ?? 0} units. Every adjustment requires an audit reason.`}
       >
         <form onSubmit={handleAdjust} style={{ display: 'grid', gap: 12 }}>
+          {Array.isArray(adjustModal?.variants) && adjustModal.variants.length > 0 && (
+            <div className="form-field">
+              <label className="form-label">Shade / Variant *</label>
+              <select
+                className="form-select"
+                value={adjustForm.variantId}
+                onChange={(e) => setAdjustForm((p) => ({ ...p, variantId: e.target.value }))}
+              >
+                {adjustModal.variants.map((v) => (
+                  <option key={v.id} value={String(v.id)}>
+                    {v.variantName} ({v.sku || 'No SKU'}) — Current Stock: {v.stock}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="two-col-inputs">
             <div className="form-field">
               <label className="form-label">Adjustment Quantity (+ to add, - to deduct) *</label>
@@ -298,7 +372,13 @@ export default function Inventory() {
               <input
                 className="form-input"
                 readOnly
-                value={`${Math.max(0, (adjustModal?.stock ?? 0) + (Number(adjustForm.delta) || 0))} units`}
+                value={`${Math.max(
+                  0,
+                  ((adjustForm.variantId &&
+                    adjustModal?.variants?.find((v) => String(v.id) === String(adjustForm.variantId))?.stock) ??
+                    adjustModal?.stock ??
+                    0) + (Number(adjustForm.delta) || 0)
+                )} units`}
               />
             </div>
           </div>

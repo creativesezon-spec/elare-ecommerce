@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ChevronDown, Heart, ShoppingBag, Star } from 'lucide-react';
 import { productService } from '../../services/productService';
 import { useAuth } from '../../context/AuthContext';
@@ -8,6 +8,9 @@ import { useToast } from '../../context/ToastContext';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import ProductGrid from '../../components/ProductGrid/ProductGrid';
 import ProductDetailsGallery from '../../components/products/ProductDetailsGallery';
+import SwatchSelector from '../../components/products/SwatchSelector';
+import SkinSwatchComposition from '../../components/products/SkinSwatchComposition';
+import TexturePreview from '../../components/products/TexturePreview';
 import BackButton from '../../components/common/BackButton';
 
 function getShadeOptions(product) {
@@ -35,6 +38,7 @@ function getShadeOptions(product) {
 
 export default function ProductDetails() {
   const { slug } = useParams();
+  const [searchParams] = useSearchParams();
   const { user, wishlistIds, toggleWishlist } = useAuth();
   const { addItem, openDrawer } = useCart();
   const { showToast } = useToast();
@@ -44,6 +48,7 @@ export default function ProductDetails() {
   const [loading, setLoading] = useState(true);
   const [quantity, setQuantity] = useState(1);
   const [selectedVariant, setSelectedVariant] = useState('');
+  const [selectedVariantObj, setSelectedVariantObj] = useState(null);
   const [openMobileInfo, setOpenMobileInfo] = useState({ howToUse: true, ingredients: false });
 
   // Review state
@@ -62,7 +67,22 @@ export default function ProductDetails() {
         if (!active) return;
         const loaded = res.product;
         setProduct(loaded);
-        setSelectedVariant(loaded.shadeOrSize);
+        const variantsList = Array.isArray(loaded.variants) ? loaded.variants : [];
+        const requestedVarId = searchParams.get('variant');
+        const requestedVarName = searchParams.get('shade');
+        const matchedVariant =
+          (requestedVarId && variantsList.find((v) => String(v.id) === String(requestedVarId))) ||
+          (requestedVarName &&
+            variantsList.find(
+              (v) =>
+                v.variantName.toLowerCase() === requestedVarName.toLowerCase() ||
+                v.shadeName.toLowerCase() === requestedVarName.toLowerCase()
+            )) ||
+          variantsList.find((v) => v.isActive && v.stock > 0) ||
+          variantsList[0] ||
+          null;
+        setSelectedVariantObj(matchedVariant);
+        setSelectedVariant(matchedVariant ? matchedVariant.variantName : loaded.shadeOrSize);
 
         try {
           if (user) {
@@ -122,19 +142,71 @@ export default function ProductDetails() {
   }
 
   const isWishlisted = wishlistIds.includes(product.id);
-  const shadeOptions = getShadeOptions(product);
+  const productVariants = Array.isArray(product.variants) ? product.variants : [];
+  const activeVar =
+    selectedVariantObj ||
+    productVariants.find((v) => v.variantName === selectedVariant) ||
+    productVariants[0] ||
+    null;
+
+  const shadeOptions = productVariants.length === 0 ? getShadeOptions(product) : [];
   const hasReviews = Number(product.reviewCount) > 0;
+  const displayedPrice = Number(
+    activeVar?.effectivePrice ?? activeVar?.price ?? product.price
+  );
+  const displayedOrigPrice = activeVar?.originalPrice ?? product.originalPrice;
+  const displayedStock = activeVar ? Number(activeVar.stock ?? 0) : Number(product.stock ?? 0);
+  const displayedSku = activeVar?.sku || product.sku;
+  const displayedMainImage = activeVar?.productImageUrl || product.imageUrl;
+
+  const syncedGalleryImages = (() => {
+    const base = Array.isArray(product.images) ? product.images : [];
+    const extras = [];
+    if (activeVar?.productImageUrl) {
+      extras.push({
+        id: `var-main-${activeVar.id}`,
+        url: activeVar.productImageUrl,
+        viewLabel: `${activeVar.shadeName || activeVar.variantName} — Product View`,
+      });
+    }
+    if (activeVar?.textureImageUrl) {
+      extras.push({
+        id: `var-tex-${activeVar.id}`,
+        url: activeVar.textureImageUrl,
+        viewLabel: `${activeVar.shadeName || activeVar.variantName} — Texture`,
+      });
+    }
+    const merged = [...extras, ...base];
+    const seen = new Set();
+    return merged.filter((img) => {
+      if (!img?.url || seen.has(img.url)) return false;
+      seen.add(img.url);
+      return true;
+    });
+  })();
+
+  const handleSelectVariantObj = (variant) => {
+    setSelectedVariantObj(variant);
+    setSelectedVariant(variant.variantName);
+    setQuantity((q) =>
+      variant.stock > 0 ? Math.min(q, variant.stock) : 1
+    );
+  };
 
   const handleAddToCart = async () => {
     try {
       await addItem(
         {
           ...product,
-          shadeOrSize: selectedVariant || product.shadeOrSize,
+          shadeOrSize: activeVar?.variantName || selectedVariant || product.shadeOrSize,
         },
-        quantity
+        quantity,
+        activeVar
       );
-      showToast(`${quantity} × ${product.name} added to your bag.`, 'success');
+      showToast(
+        `${quantity} × ${product.name}${activeVar ? ` (${activeVar.shadeName || activeVar.variantName})` : ''} added to your bag.`,
+        'success'
+      );
       openDrawer();
     } catch (err) {
       showToast(err.message || 'Could not add item to bag.', 'error');
@@ -147,7 +219,10 @@ export default function ProductDetails() {
       return;
     }
     try {
-      const res = await toggleWishlist(product.id);
+      const res = await toggleWishlist(product.id, {
+        variantId: activeVar?.id || null,
+        selectedVariant: activeVar?.variantName || selectedVariant || product.shadeOrSize,
+      });
       showToast(res.message, 'success');
     } catch (err) {
       showToast(err.message, 'error');
@@ -185,8 +260,8 @@ export default function ProductDetails() {
 
         <div className="two-col-detail two-col-detail--gallery">
           <ProductDetailsGallery
-            images={product.images}
-            fallbackUrl={product.imageUrl}
+            images={syncedGalleryImages}
+            fallbackUrl={displayedMainImage}
             productName={product.name}
           />
 
@@ -212,11 +287,11 @@ export default function ProductDetails() {
                   color: 'var(--color-deep-rose)',
                 }}
               >
-                {formatCurrency(product.price)}
+                {formatCurrency(displayedPrice)}
               </span>
-              {product.originalPrice && (
+              {displayedOrigPrice && displayedOrigPrice > displayedPrice && (
                 <span className="product-price-old" style={{ fontSize: '1.1rem' }}>
-                  {formatCurrency(product.originalPrice)}
+                  {formatCurrency(displayedOrigPrice)}
                 </span>
               )}
               {product.discountPercent > 0 && (
@@ -238,32 +313,40 @@ export default function ProductDetails() {
               {product.fullDescription}
             </p>
 
-            {/* Available Shades / Variations */}
-            {shadeOptions.length > 1 && (
-              <div style={{ marginBottom: 20 }}>
-                <span
-                  style={{
-                    display: 'block',
-                    fontSize: '0.84rem',
-                    fontWeight: 600,
-                    marginBottom: 8,
-                  }}
-                >
-                  Available Shades / Variations:
-                </span>
-                <div className="filter-pills" role="group" aria-label="Choose shade or variation">
-                  {shadeOptions.map((option) => (
-                    <button
-                      key={option}
-                      type="button"
-                      className={`filter-pill ${selectedVariant === option ? 'active' : ''}`}
-                      onClick={() => setSelectedVariant(option)}
-                    >
-                      {option}
-                    </button>
-                  ))}
+            {/* Interactive Product Color & Shade Swatch Selector */}
+            {productVariants.length > 0 ? (
+              <SwatchSelector
+                variants={productVariants}
+                selectedVariant={activeVar}
+                onSelect={handleSelectVariantObj}
+              />
+            ) : (
+              shadeOptions.length > 1 && (
+                <div style={{ marginBottom: 20 }}>
+                  <span
+                    style={{
+                      display: 'block',
+                      fontSize: '0.84rem',
+                      fontWeight: 600,
+                      marginBottom: 8,
+                    }}
+                  >
+                    Available Shades / Variations:
+                  </span>
+                  <div className="filter-pills" role="group" aria-label="Choose shade or variation">
+                    {shadeOptions.map((option) => (
+                      <button
+                        key={option}
+                        type="button"
+                        className={`filter-pill ${selectedVariant === option ? 'active' : ''}`}
+                        onClick={() => setSelectedVariant(option)}
+                      >
+                        {option}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )
             )}
 
             <div
@@ -271,14 +354,25 @@ export default function ProductDetails() {
               style={{ padding: 16, marginBottom: 22, background: 'var(--color-white)' }}
             >
               <div style={{ fontSize: '0.88rem', marginBottom: 6 }}>
-                <strong>Selected Variation:</strong> {selectedVariant || product.shadeOrSize}
+                <strong>Selected Variation:</strong>{' '}
+                {activeVar ? activeVar.variantName : selectedVariant || product.shadeOrSize}
               </div>
+              {displayedSku && (
+                <div style={{ fontSize: '0.88rem', marginBottom: 6 }}>
+                  <strong>SKU / Shade Code:</strong> {displayedSku}
+                </div>
+              )}
               <div style={{ fontSize: '0.88rem', marginBottom: 6 }}>
                 <strong>Category:</strong> {product.categoryName}
               </div>
-              <div style={{ fontSize: '0.88rem', color: 'var(--color-success)' }}>
+              <div
+                style={{
+                  fontSize: '0.88rem',
+                  color: displayedStock > 0 ? 'var(--color-success)' : 'var(--color-danger)',
+                }}
+              >
                 <strong>Availability:</strong>{' '}
-                {product.stock > 0 ? `${product.stock} in stock` : 'Out of stock'}
+                {displayedStock > 0 ? `${displayedStock} in stock` : 'Out of stock'}
               </div>
             </div>
 
@@ -303,7 +397,9 @@ export default function ProductDetails() {
                 <span style={{ minWidth: 36 }}>{quantity}</span>
                 <button
                   type="button"
-                  onClick={() => setQuantity((q) => Math.min(25, q + 1))}
+                  onClick={() =>
+                    setQuantity((q) => Math.min(displayedStock > 0 ? displayedStock : 25, 25, q + 1))
+                  }
                   aria-label="Increase quantity"
                   style={{ height: '100%', width: 40 }}
                 >
@@ -315,10 +411,10 @@ export default function ProductDetails() {
                 type="button"
                 className="btn btn-primary btn-lg"
                 onClick={handleAddToCart}
-                disabled={product.stock <= 0}
+                disabled={displayedStock <= 0}
               >
                 <ShoppingBag size={18} />
-                Add to Cart
+                {displayedStock > 0 ? 'Add to Cart' : 'Sold Out'}
               </button>
 
               <button
@@ -393,6 +489,45 @@ export default function ProductDetails() {
             </div>
           </div>
         </div>
+
+        {/* Dedicated Explore the Shades Skin-Swatch Showcase + Close-Up Texture Preview */}
+        {(product.swatchCompositionImage || activeVar?.textureImageUrl || activeVar?.swatchImageUrl) && (
+          <section className="elare-shades-showcase" aria-label="Explore the Shades">
+            <div className="elare-shades-showcase-head">
+              <div>
+                <span className="section-eyebrow">Real-Skin Finish Guide</span>
+                <h2 className="section-title">Explore the Shades</h2>
+                <p className="section-subtitle">
+                  Find the shade that matches your beauty style. Click any applied stroke below or swatch above to inspect pigmentation and finish.
+                </p>
+              </div>
+              {activeVar && (
+                <div className="elare-shades-selected-summary">
+                  <span>Selected Shade:</span>
+                  <strong>{activeVar.shadeName || activeVar.variantName}</strong>
+                  {activeVar.finishType && (
+                    <span className="elare-finish-badge">{activeVar.finishType} Finish</span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="elare-shades-showcase-grid">
+              {product.swatchCompositionImage && (
+                <SkinSwatchComposition
+                  product={product}
+                  variants={productVariants}
+                  selectedVariant={activeVar}
+                  onSelect={handleSelectVariantObj}
+                />
+              )}
+
+              <div className="elare-shades-inspector-col">
+                <TexturePreview productName={product.name} variant={activeVar} />
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* Reviews Section */}
         <div style={{ marginTop: 64 }}>
@@ -557,8 +692,11 @@ export default function ProductDetails() {
       {/* Mobile Sticky Quick Add to Cart Bar (hidden on tablet/desktop >=768px) */}
       <div className="mobile-sticky-atc" aria-label="Quick purchase bar">
         <div className="mobile-sticky-atc-meta">
-          <span className="mobile-sticky-atc-name">{product.name}</span>
-          <strong className="mobile-sticky-atc-price">{formatCurrency(product.price)}</strong>
+          <span className="mobile-sticky-atc-name">
+            {product.name}
+            {activeVar ? ` — ${activeVar.shadeName || activeVar.variantName}` : ''}
+          </span>
+          <strong className="mobile-sticky-atc-price">{formatCurrency(displayedPrice)}</strong>
         </div>
         <div className="mobile-sticky-atc-actions">
           <button
@@ -576,10 +714,10 @@ export default function ProductDetails() {
             type="button"
             className="btn btn-primary btn-sm"
             onClick={handleAddToCart}
-            disabled={product.stock <= 0}
+            disabled={displayedStock <= 0}
           >
             <ShoppingBag size={16} />
-            {product.stock > 0 ? 'Add to Cart' : 'Out of Stock'}
+            {displayedStock > 0 ? 'Add to Cart' : 'Sold Out'}
           </button>
         </div>
       </div>

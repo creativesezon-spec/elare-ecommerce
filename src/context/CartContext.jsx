@@ -72,11 +72,32 @@ export function CartProvider({ children }) {
     }
   }, [items, user]);
 
-  const addItem = async (product, quantity = 1) => {
-    const selectedVariant = product.shadeOrSize || '';
+  const addItem = async (product, quantity = 1, variant = null) => {
+    const resolvedVariantObj =
+      variant ||
+      (Array.isArray(product.variants) && product.variants.length > 0
+        ? product.variants.find((v) => v.isActive && v.stock > 0) || product.variants[0]
+        : null);
+
+    const selectedVariant =
+      resolvedVariantObj?.variantName ||
+      (typeof product.shadeOrSize === 'string' ? product.shadeOrSize : '') ||
+      '';
+    const variantId = resolvedVariantObj?.id || product.variantId || null;
+    const variantSku = resolvedVariantObj?.sku || product.sku || '';
+    const unitPrice = Number(
+      resolvedVariantObj?.effectivePrice ?? resolvedVariantObj?.price ?? product.price
+    );
+    const itemImage = resolvedVariantObj?.productImageUrl || product.imageUrl;
+    const availStock =
+      resolvedVariantObj !== null && resolvedVariantObj !== undefined
+        ? Number(resolvedVariantObj.stock ?? 0)
+        : Number(product.stock ?? 0);
+
     if (user) {
       const data = await cartService.addItem({
         productId: product.id,
+        variantId,
         quantity,
         selectedVariant,
       });
@@ -91,7 +112,7 @@ export function CartProvider({ children }) {
       if (existing) {
         return prev.map((i) =>
           i.productId === product.id && i.shadeOrSize === selectedVariant
-            ? { ...i, quantity: Math.min(25, i.quantity + quantity) }
+            ? { ...i, quantity: Math.min(availStock || 25, 25, i.quantity + quantity) }
             : i
         );
       }
@@ -99,12 +120,17 @@ export function CartProvider({ children }) {
         ...prev,
         {
           productId: product.id,
+          variantId,
+          variantSku,
           slug: product.slug,
           name: product.name,
-          price: product.price,
-          imageUrl: product.imageUrl,
+          price: unitPrice,
+          imageUrl: itemImage,
           shadeOrSize: selectedVariant,
-          quantity: Math.min(25, Math.max(1, quantity)),
+          shadeName: resolvedVariantObj?.shadeName || selectedVariant,
+          swatchColor: resolvedVariantObj?.swatchColor || '',
+          stock: availStock,
+          quantity: Math.min(availStock || 25, 25, Math.max(1, quantity)),
         },
       ];
     });

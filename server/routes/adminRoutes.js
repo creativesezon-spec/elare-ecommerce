@@ -21,9 +21,11 @@ import {
   adjustStock,
   createAdminProduct,
   createAdminPromotion,
+  createProductVariant,
   deleteAdminMedia,
   deleteAdminProduct,
   deleteAdminPromotion,
+  deleteProductVariant,
   getAdminCategories,
   getAdminCms,
   getAdminCollections,
@@ -41,6 +43,7 @@ import {
   toggleAdminPromotion,
   updateAdminCmsSection,
   updateAdminProduct,
+  updateProductVariant,
   uploadAdminMedia,
 } from '../controllers/adminCatalogController.js';
 import {
@@ -89,6 +92,11 @@ router.get('/products/:id', authorizePermission('products.read', 'inventory.read
 router.post('/products', authorizePermission('products.write', 'inventory.write'), createAdminProduct);
 router.put('/products/:id', authorizePermission('products.write', 'inventory.write'), updateAdminProduct);
 router.delete('/products/:id', authorizePermission('products.write'), deleteAdminProduct);
+
+// Product Variants & Swatches
+router.post('/products/:id/variants', authorizePermission('products.write', 'inventory.write'), createProductVariant);
+router.put('/variants/:variantId', authorizePermission('products.write', 'inventory.write'), updateProductVariant);
+router.delete('/variants/:variantId', authorizePermission('products.write'), deleteProductVariant);
 
 // Inventory & Stock Movements
 router.get('/inventory', authorizePermission('inventory.read'), getAdminInventory);

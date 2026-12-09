@@ -21,10 +21,10 @@ export default function MyOrders() {
     <section className="section section-blush">
       <div className="container">
         <BackButton fallbackTo="/account" fallbackLabel="Back to My Account" />
-        <span className="section-eyebrow">Customer Orders</span>
-        <h1 className="section-title" style={{ marginBottom: 28 }}>
-          My Orders
-        </h1>
+        <div style={{ marginBottom: 28 }}>
+          <span className="section-eyebrow">Customer Orders</span>
+          <h1 className="section-title">My Orders</h1>
+        </div>
 
         {loading ? (
           <div
@@ -113,8 +113,8 @@ export default function MyOrders() {
                           objectFit: 'cover',
                         }}
                       />
-                      <div style={{ flex: 1 }}>
-                        <div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ overflowWrap: 'break-word' }}>
                           {item.productName} &times; {item.quantity}
                         </div>
                         {item.selectedVariant && (
@@ -123,7 +123,7 @@ export default function MyOrders() {
                           </div>
                         )}
                       </div>
-                      <strong>
+                      <strong style={{ flexShrink: 0 }}>
                         {formatCurrency(item.unitPrice * item.quantity)}
                       </strong>
                     </div>

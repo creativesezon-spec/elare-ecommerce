@@ -25,6 +25,9 @@ export const productService = {
       body: payload,
     }),
   getWishlist: () => apiRequest('/api/account/wishlist'),
-  toggleWishlist: (productId) =>
-    apiRequest(`/api/account/wishlist/${productId}`, { method: 'POST' }),
+  toggleWishlist: (productId, variantInfo = {}) =>
+    apiRequest(`/api/account/wishlist/${productId}`, {
+      method: 'POST',
+      body: variantInfo,
+    }),
 };

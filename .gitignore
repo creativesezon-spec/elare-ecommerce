@@ -49,6 +49,10 @@ Desktop.ini
 *.bak
 *.sql.gz
 
+# SQLite temporary database files
+*.db-shm
+*.db-wal
+
 # Temporary files
 *.tmp
 *.temp

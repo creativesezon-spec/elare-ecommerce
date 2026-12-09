@@ -663,3 +663,167 @@ test('Super Admin product PHP validation, atomic order stock deduction & cancell
   assert.ok(actions.includes('PRODUCT_CREATED'));
   assert.ok(actions.includes('ORDER_STATUS_UPDATED'));
 });
+
+test('Product variants, distinct shade textures, multi-shade cart separation, isolated per-variant stock deduction & admin variant management', async () => {
+  const client = new TestClient();
+  await client.initCsrf();
+  await client.request('POST', '/api/auth/login', {
+    email: 'claire@elarebeauty.com',
+    password: 'ElareGlow!2026',
+  });
+
+  // Verify Velvet Rose Satin Lipstick has 4 distinct shades & distinct texture URLs
+  const lipRes = await client.request('GET', '/api/products/velvet-rose-satin-lipstick');
+  assert.equal(lipRes.status, 200);
+  const lip = lipRes.data.product;
+  assert.ok(Array.isArray(lip.variants) && lip.variants.length === 4);
+  const uniqueTextures = new Set(lip.variants.map((v) => v.textureImageUrl));
+  assert.equal(uniqueTextures.size, 4, 'Each lipstick shade must have its own unique texture image');
+
+  const rosewood = lip.variants.find((v) => v.shadeName === 'Rosewood Whisper');
+  const softPeony = lip.variants.find((v) => v.shadeName === 'Soft Peony');
+  const berry = lip.variants.find((v) => v.shadeName === 'Velvet Berry');
+  assert.ok(rosewood && softPeony && berry);
+  assert.equal(lip.swatchCompositionImage, '/images/swatches/swatch-comp-lipstick.webp');
+  assert.equal(typeof rosewood.swatchPosX, 'number');
+  assert.equal(typeof rosewood.swatchPosY, 'number');
+  assert.equal(rosewood.swatchAngle, -42);
+
+  // Add TWO distinct shades of the SAME lipstick to cart -> must remain separate items
+  const c1 = await client.request('POST', '/api/cart', {
+    productId: lip.id,
+    variantId: rosewood.id,
+    quantity: 2,
+    selectedVariant: rosewood.variantName,
+  });
+  assert.equal(c1.status, 201);
+
+  const c2 = await client.request('POST', '/api/cart', {
+    productId: lip.id,
+    variantId: berry.id,
+    quantity: 1,
+    selectedVariant: berry.variantName,
+  });
+  assert.equal(c2.status, 201);
+  const cartItems = c2.data.items.filter((i) => i.productId === lip.id);
+  assert.equal(cartItems.length, 2, 'Cart must keep different shades of the same product separate');
+
+  // Save specific variant in Wishlist
+  const wishSave = await client.request('POST', `/api/account/wishlist/${lip.id}`, {
+    variantId: berry.id,
+    selectedVariant: berry.variantName,
+  });
+  assert.ok([200, 201].includes(wishSave.status));
+  const wishGet = await client.request('GET', '/api/account/wishlist');
+  const savedLip = wishGet.data.items.find((i) => i.id === lip.id);
+  assert.equal(savedLip.savedVariantId, berry.id);
+
+  // Place order with BOTH shades -> only purchased shades deduct stock; Soft Peony stays untouched
+  const orderRes = await client.request('POST', '/api/orders', {
+    items: [
+      { productId: lip.id, variantId: rosewood.id, quantity: 2, selectedVariant: rosewood.variantName },
+      { productId: lip.id, variantId: berry.id, quantity: 1, selectedVariant: berry.variantName },
+    ],
+    shipping: {
+      fullName: 'Claire Laurent',
+      email: 'claire@elarebeauty.com',
+      address: '142 Rosewater Blvd',
+      city: 'Makati',
+      postalCode: '1200',
+      country: 'Philippines',
+    },
+  });
+  assert.equal(orderRes.status, 201);
+
+  const afterOrder = (await client.request('GET', '/api/products/velvet-rose-satin-lipstick')).data.product;
+  assert.equal(afterOrder.variants.find((v) => v.id === rosewood.id).stock, rosewood.stock - 2);
+  assert.equal(afterOrder.variants.find((v) => v.id === berry.id).stock, berry.stock - 1);
+  assert.equal(afterOrder.variants.find((v) => v.id === softPeony.id).stock, softPeony.stock);
+
+  // Cancel order -> restores exact variant stocks back to baseline
+  const cancelRes = await client.request('POST', `/api/orders/${orderRes.data.order.orderNumber}/cancel`);
+  assert.equal(cancelRes.status, 200);
+  const afterCancel = (await client.request('GET', '/api/products/velvet-rose-satin-lipstick')).data.product;
+  assert.equal(afterCancel.variants.find((v) => v.id === rosewood.id).stock, rosewood.stock);
+  assert.equal(afterCancel.variants.find((v) => v.id === berry.id).stock, berry.stock);
+
+  // Admin variant creation, validation, and per-variant inventory adjustment
+  const admin = new TestClient();
+  await admin.initCsrf();
+  await admin.request('POST', '/api/admin/auth/login', {
+    email: 'admin@elarebeauty.com',
+    password: 'AdminElare!2026',
+  });
+
+  // Active variant without images must be rejected cleanly
+  const badVar = await admin.request('POST', `/api/admin/products/${lip.id}/variants`, {
+    variantName: '#110 Unfinished Test',
+    shadeName: 'Unfinished',
+    sku: 'ELR-LIP-110',
+    swatchColor: '#B65D78',
+    stock: 5,
+    isActive: true,
+    productImageUrl: '',
+    textureImageUrl: '',
+  });
+  assert.equal(badVar.status, 400);
+
+  // Out-of-stock variant added cleanly + blocked from customer purchase
+  const addZeroStock = await admin.request('POST', `/api/admin/products/${lip.id}/variants`, {
+    variantName: '#109 Cherry Kiss',
+    shadeName: 'Cherry Kiss',
+    sku: 'ELR-LIP-109',
+    swatchColor: '#A62B47',
+    finishType: 'Satin-Matte',
+    stock: 0,
+    isActive: true,
+    productImageUrl: '/images/products/velvet-rose-lipstick.png',
+    textureImageUrl: '/images/textures/lipstick-velvet-berry.webp',
+  });
+  assert.equal(addZeroStock.status, 201);
+  const cherryVar = addZeroStock.data.product.variants.find((v) => v.sku === 'ELR-LIP-109');
+  assert.ok(cherryVar);
+
+  const buySoldOut = await client.request('POST', '/api/cart', {
+    productId: lip.id,
+    variantId: cherryVar.id,
+    quantity: 1,
+    selectedVariant: cherryVar.variantName,
+  });
+  assert.equal(buySoldOut.status, 400);
+
+  // Adjust Cherry Kiss variant stock via inventory API
+  const adjRes = await admin.request('POST', '/api/admin/inventory/adjust', {
+    productId: lip.id,
+    variantId: cherryVar.id,
+    delta: 7,
+    reason: 'Routine QA inspection',
+  });
+  assert.equal(adjRes.status, 200);
+  assert.equal(adjRes.data.newStock, 7);
+
+  // Admin can update variant skin-swatch coordinates and product composition image
+  const varCoordRes = await admin.request('PUT', `/api/admin/variants/${cherryVar.id}`, {
+    swatchPosX: 48.5,
+    swatchPosY: 61.2,
+    swatchAngle: -38,
+  });
+  assert.equal(varCoordRes.status, 200);
+  const updatedCherry = varCoordRes.data.product.variants.find((v) => v.id === cherryVar.id);
+  assert.equal(updatedCherry.swatchPosX, 48.5);
+  assert.equal(updatedCherry.swatchPosY, 61.2);
+  assert.equal(updatedCherry.swatchAngle, -38);
+
+  const compRes = await admin.request('PUT', `/api/admin/products/${lip.id}`, {
+    swatchCompositionImage: '/images/swatches/swatch-comp-lip-gloss.webp',
+  });
+  assert.equal(compRes.status, 200);
+  assert.equal(compRes.data.product.swatchCompositionImage, '/images/swatches/swatch-comp-lip-gloss.webp');
+
+  // Restore seeded lipstick composition image cleanly
+  const restoreCompRes = await admin.request('PUT', `/api/admin/products/${lip.id}`, {
+    swatchCompositionImage: '/images/swatches/swatch-comp-lipstick.webp',
+  });
+  assert.equal(restoreCompRes.status, 200);
+  assert.equal(restoreCompRes.data.product.swatchCompositionImage, '/images/swatches/swatch-comp-lipstick.webp');
+});

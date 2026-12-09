@@ -113,6 +113,11 @@ function runIdempotentMigrations(db) {
   ensureColumn(db, 'products', 'low_stock_threshold', 'INTEGER NOT NULL DEFAULT 10');
   ensureColumn(db, 'products', 'status', "TEXT NOT NULL DEFAULT 'active'");
   ensureColumn(db, 'products', 'updated_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'products', 'swatch_composition_image', "TEXT NOT NULL DEFAULT ''");
+
+  ensureColumn(db, 'product_variants', 'swatch_pos_x', 'REAL NULL');
+  ensureColumn(db, 'product_variants', 'swatch_pos_y', 'REAL NULL');
+  ensureColumn(db, 'product_variants', 'swatch_angle', 'REAL NOT NULL DEFAULT -42');
 
   ensureColumn(db, 'reviews', 'moderation_status', "TEXT NOT NULL DEFAULT 'approved'");
 
@@ -133,6 +138,17 @@ function runIdempotentMigrations(db) {
   ensureColumn(db, 'orders', 'updated_at', "TEXT NOT NULL DEFAULT ''");
 
   ensureColumn(db, 'order_items', 'selected_variant', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'order_items', 'variant_id', 'INTEGER NULL');
+  ensureColumn(db, 'order_items', 'variant_sku', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'order_items', 'shade_name', "TEXT NOT NULL DEFAULT ''");
+
+  ensureColumn(db, 'cart_items', 'variant_id', 'INTEGER NULL');
+  ensureColumn(db, 'cart_items', 'variant_sku', "TEXT NOT NULL DEFAULT ''");
+
+  ensureColumn(db, 'wishlists', 'variant_id', 'INTEGER NULL');
+  ensureColumn(db, 'wishlists', 'selected_variant', "TEXT NOT NULL DEFAULT ''");
+
+  ensureColumn(db, 'stock_movements', 'variant_id', 'INTEGER NULL');
 
   ensureColumn(db, 'contact_messages', 'category', "TEXT NOT NULL DEFAULT 'General Inquiry'");
   ensureColumn(db, 'contact_messages', 'ticket_number', "TEXT NOT NULL DEFAULT ''");
@@ -405,6 +421,501 @@ function runIdempotentMigrations(db) {
         }
       }
     }
+  }
+
+  // Always ensure /images/textures and /images/swatches media entries are registered idempotently
+  for (const extraDir of ['textures', 'swatches']) {
+    const dirPath = path.join(env.rootDir, 'public', 'images', extraDir);
+    if (fs.existsSync(dirPath)) {
+      const insExtraMedia = db.prepare(
+        'INSERT OR IGNORE INTO media_library (filename, original_name, url, mime_type, size_bytes, folder, alt_text) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      for (const fn of fs.readdirSync(dirPath)) {
+        const stat = fs.statSync(path.join(dirPath, fn));
+        if (!stat.isFile()) continue;
+        insExtraMedia.run(
+          fn,
+          fn,
+          `/images/${extraDir}/${fn}`,
+          'image/webp',
+          stat.size,
+          extraDir,
+          fn.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' ')
+        );
+      }
+    }
+  }
+
+  // Seed rich cosmetic Product Variants & Texture references idempotently
+  seedProductVariantsIdempotently(db);
+  syncSkinSwatchCompositionsIdempotently(db);
+}
+
+const SWATCH_COMPOSITION_MAP = {
+  'velvet-rose-satin-lipstick': {
+    compositionImage: '/images/swatches/swatch-comp-lipstick.webp',
+    coordsBySku: {
+      'ELR-LIP-104': { x: 29.2, y: 29.67, angle: -42 },
+      'ELR-LIP-102': { x: 42.47, y: 43.94, angle: -42 },
+      'ELR-LIP-106': { x: 58.82, y: 54.53, angle: -42 },
+      'ELR-LIP-108': { x: 72.09, y: 68.79, angle: -42 },
+    },
+  },
+  'petal-gloss-nourishing-lip-elixir': {
+    compositionImage: '/images/swatches/swatch-comp-lip-gloss.webp',
+    coordsBySku: {
+      'ELR-GLS-201': { x: 32.45, y: 32.41, angle: -42 },
+      'ELR-GLS-202': { x: 49.87, y: 50.15, angle: -42 },
+      'ELR-GLS-203': { x: 70.37, y: 64.22, angle: -42 },
+    },
+  },
+  'velvet-silk-luminous-foundation': {
+    compositionImage: '/images/swatches/swatch-comp-foundation.webp',
+    coordsBySku: {
+      'ELR-FND-002': { x: 29.2, y: 29.67, angle: -42 },
+      'ELR-FND-001': { x: 42.47, y: 43.94, angle: -42 },
+      'ELR-FND-003': { x: 58.82, y: 54.53, angle: -42 },
+      'ELR-FND-004': { x: 72.09, y: 68.79, angle: -42 },
+    },
+  },
+  'lumiere-radiant-touch-concealer': {
+    compositionImage: '/images/swatches/swatch-comp-concealer.webp',
+    coordsBySku: {
+      'ELR-CNC-001': { x: 38.77, y: 37.71, angle: -42 },
+      'ELR-CNC-002': { x: 62.51, y: 60.76, angle: -42 },
+    },
+  },
+  'petal-veil-soft-focus-blush': {
+    compositionImage: '/images/swatches/swatch-comp-blush.webp',
+    coordsBySku: {
+      'ELR-BLS-001': { x: 32.45, y: 32.41, angle: -42 },
+      'ELR-BLS-002': { x: 49.87, y: 50.15, angle: -42 },
+      'ELR-BLS-003': { x: 70.37, y: 64.22, angle: -42 },
+    },
+  },
+  'blush-hour-9-pan-eyeshadow-palette': {
+    compositionImage: '/images/swatches/swatch-comp-eyeshadow.webp',
+    coordsBySku: {
+      'ELR-EYE-001': { x: 32.45, y: 32.41, angle: -42 },
+      'ELR-EYE-002': { x: 49.87, y: 50.15, angle: -42 },
+      'ELR-EYE-003': { x: 70.37, y: 64.22, angle: -42 },
+    },
+  },
+  'rose-quartz-cellular-glow-serum': {
+    compositionImage: '/images/swatches/swatch-comp-serum.webp',
+    coordsBySku: {
+      'ELR-SKN-001': { x: 51.41, y: 48.31, angle: 0 },
+    },
+  },
+  'cloud-hydra-whipped-creme': {
+    compositionImage: '/images/swatches/swatch-comp-creme.webp',
+    coordsBySku: {
+      'ELR-SKN-002': { x: 51.41, y: 48.31, angle: -42 },
+    },
+  },
+};
+
+function syncSkinSwatchCompositionsIdempotently(db) {
+  const prods = db.prepare('SELECT id, slug, swatch_composition_image FROM products').all();
+  const updProd = db.prepare("UPDATE products SET swatch_composition_image = ? WHERE id = ? AND swatch_composition_image = ''");
+  const updVarCoords = db.prepare(
+    'UPDATE product_variants SET swatch_pos_x = ?, swatch_pos_y = ?, swatch_angle = ? WHERE product_id = ? AND sku = ? AND swatch_pos_x IS NULL'
+  );
+
+  for (const p of prods) {
+    const cfg = SWATCH_COMPOSITION_MAP[p.slug];
+    if (!cfg) continue;
+    if (!p.swatch_composition_image) {
+      updProd.run(cfg.compositionImage, p.id);
+    }
+    for (const [sku, coords] of Object.entries(cfg.coordsBySku)) {
+      updVarCoords.run(coords.x, coords.y, coords.angle, p.id, sku);
+    }
+  }
+}
+
+const PRODUCT_VARIANTS_SEED = {
+  'velvet-rose-satin-lipstick': [
+    {
+      variantName: '#104 Rosewood Whisper',
+      shadeName: 'Rosewood Whisper',
+      shadeDescription: 'Elaré’s signature dusty rosewood with balanced neutral-warm undertones.',
+      sku: 'ELR-LIP-104',
+      swatchColor: '#AE586C',
+      finishType: 'Satin-Matte',
+      stock: 18,
+      productImageUrl: '/images/products/velvet-rose-lipstick.png',
+      swatchImageUrl: '/images/textures/lipstick-rosewood-whisper.webp',
+      textureImageUrl: '/images/textures/lipstick-rosewood-whisper.webp',
+      applicationImageUrl: '/images/products/velvet-rose-lipstick-lifestyle.webp',
+    },
+    {
+      variantName: '#102 Soft Peony',
+      shadeName: 'Soft Peony',
+      shadeDescription: 'Fresh pastel petal pink that brightens fair-to-medium complexions effortlessly.',
+      sku: 'ELR-LIP-102',
+      swatchColor: '#E88AA0',
+      finishType: 'Satin-Matte',
+      stock: 15,
+      productImageUrl: '/images/products/velvet-rose-lipstick-three-quarter.webp',
+      swatchImageUrl: '/images/textures/lipstick-soft-peony.webp',
+      textureImageUrl: '/images/textures/lipstick-soft-peony.webp',
+      applicationImageUrl: '/images/products/velvet-rose-lipstick-lifestyle.webp',
+    },
+    {
+      variantName: '#106 Vintage Mauve',
+      shadeName: 'Vintage Mauve',
+      shadeDescription: 'Warm muted mauve rose crafted for soft Parisian everyday elegance.',
+      sku: 'ELR-LIP-106',
+      swatchColor: '#98586A',
+      finishType: 'Satin-Matte',
+      stock: 12,
+      productImageUrl: '/images/products/velvet-rose-lipstick-closeup.webp',
+      swatchImageUrl: '/images/textures/lipstick-vintage-mauve.webp',
+      textureImageUrl: '/images/textures/lipstick-vintage-mauve.webp',
+      applicationImageUrl: '/images/products/velvet-rose-lipstick-lifestyle.webp',
+    },
+    {
+      variantName: '#108 Velvet Berry',
+      shadeName: 'Velvet Berry',
+      shadeDescription: 'Rich wine-berry pigment offering plush evening depth without dryness.',
+      sku: 'ELR-LIP-108',
+      swatchColor: '#762A44',
+      finishType: 'Satin-Matte',
+      stock: 8,
+      productImageUrl: '/images/products/velvet-rose-lipstick-back.webp',
+      swatchImageUrl: '/images/textures/lipstick-velvet-berry.webp',
+      textureImageUrl: '/images/textures/lipstick-velvet-berry.webp',
+      applicationImageUrl: '/images/products/velvet-rose-lipstick-lifestyle.webp',
+    },
+  ],
+  'petal-gloss-nourishing-lip-elixir': [
+    {
+      variantName: 'Sheer Blush Quartz',
+      shadeName: 'Sheer Blush Quartz',
+      shadeDescription: 'Cushiony glass-shine sheer pink veil enriched with cold-pressed rosehip oil.',
+      sku: 'ELR-GLS-201',
+      swatchColor: '#EEA4B8',
+      finishType: 'Glossy',
+      stock: 22,
+      productImageUrl: '/images/products/petal-gloss-elixir.png',
+      swatchImageUrl: '/images/textures/gloss-sheer-blush.webp',
+      textureImageUrl: '/images/textures/gloss-sheer-blush.webp',
+      applicationImageUrl: '/images/products/petal-gloss-elixir-closeup.webp',
+    },
+    {
+      variantName: 'Soft Peach Glaze',
+      shadeName: 'Soft Peach Glaze',
+      shadeDescription: 'Delicate warm peach botanical nectar for sunlit mirror-like fullness.',
+      sku: 'ELR-GLS-202',
+      swatchColor: '#F2AE98',
+      finishType: 'Glossy',
+      stock: 16,
+      productImageUrl: '/images/products/petal-gloss-elixir-closeup.webp',
+      swatchImageUrl: '/images/textures/gloss-soft-peach.webp',
+      textureImageUrl: '/images/textures/gloss-soft-peach.webp',
+      applicationImageUrl: '/images/products/petal-gloss-elixir.png',
+    },
+    {
+      variantName: 'Berry Glass Tint',
+      shadeName: 'Berry Glass Tint',
+      shadeDescription: 'Translucent bitten-berry gloss sheen with non-sticky squalane cushion.',
+      sku: 'ELR-GLS-203',
+      swatchColor: '#B8486A',
+      finishType: 'Glossy',
+      stock: 12,
+      productImageUrl: '/images/products/petal-gloss-elixir.png',
+      swatchImageUrl: '/images/textures/gloss-berry-tint.webp',
+      textureImageUrl: '/images/textures/gloss-berry-tint.webp',
+      applicationImageUrl: '/images/products/petal-gloss-elixir-closeup.webp',
+    },
+  ],
+  'velvet-silk-luminous-foundation': [
+    {
+      variantName: '02 Ivory Petal',
+      shadeName: 'Ivory Petal',
+      shadeDescription: 'Fair-to-light warm-neutral ivory shade with breathable second-skin radiance.',
+      sku: 'ELR-FND-002',
+      swatchColor: '#ECD0BC',
+      finishType: 'Liquid',
+      stock: 14,
+      productImageUrl: '/images/products/velvet-silk-foundation.png',
+      swatchImageUrl: '/images/textures/foundation-ivory-petal.webp',
+      textureImageUrl: '/images/textures/foundation-ivory-petal.webp',
+      applicationImageUrl: '/images/products/velvet-silk-foundation-lifestyle.webp',
+    },
+    {
+      variantName: '01 Porcelain Silk',
+      shadeName: 'Porcelain Silk',
+      shadeDescription: 'Ultra-fair porcelain tone balanced with cool-neutral petal undertones.',
+      sku: 'ELR-FND-001',
+      swatchColor: '#F5E0D2',
+      finishType: 'Liquid',
+      stock: 10,
+      productImageUrl: '/images/products/velvet-silk-foundation-three-quarter.webp',
+      swatchImageUrl: '/images/textures/foundation-porcelain.webp',
+      textureImageUrl: '/images/textures/foundation-porcelain.webp',
+      applicationImageUrl: '/images/products/velvet-silk-foundation-lifestyle.webp',
+    },
+    {
+      variantName: '03 Warm Rose Beige',
+      shadeName: 'Warm Rose Beige',
+      shadeDescription: 'Light-medium beige with soft rose warmth for natural healthy luminance.',
+      sku: 'ELR-FND-003',
+      swatchColor: '#D7B19A',
+      finishType: 'Liquid',
+      stock: 16,
+      productImageUrl: '/images/products/velvet-silk-foundation-closeup.webp',
+      swatchImageUrl: '/images/textures/foundation-warm-rose-beige.webp',
+      textureImageUrl: '/images/textures/foundation-warm-rose-beige.webp',
+      applicationImageUrl: '/images/products/velvet-silk-foundation-lifestyle.webp',
+    },
+    {
+      variantName: '04 Golden Honey',
+      shadeName: 'Golden Honey',
+      shadeDescription: 'Medium-tan golden olive tone that blends seamlessly without oxidizing.',
+      sku: 'ELR-FND-004',
+      swatchColor: '#BA8C6A',
+      finishType: 'Liquid',
+      stock: 9,
+      productImageUrl: '/images/products/velvet-silk-foundation-back.webp',
+      swatchImageUrl: '/images/textures/foundation-golden-honey.webp',
+      textureImageUrl: '/images/textures/foundation-golden-honey.webp',
+      applicationImageUrl: '/images/products/velvet-silk-foundation-lifestyle.webp',
+    },
+  ],
+  'lumiere-radiant-touch-concealer': [
+    {
+      variantName: 'Fair Rose',
+      shadeName: 'Fair Rose',
+      shadeDescription: 'Brightening peach-pink fair concealer formulated to softly lift under-eyes.',
+      sku: 'ELR-CNC-001',
+      swatchColor: '#F2DACE',
+      finishType: 'Cream',
+      stock: 24,
+      productImageUrl: '/images/products/lumiere-concealer.png',
+      swatchImageUrl: '/images/textures/concealer-fair-rose.webp',
+      textureImageUrl: '/images/textures/concealer-fair-rose.webp',
+      applicationImageUrl: '/images/products/lumiere-concealer-three-quarter.webp',
+    },
+    {
+      variantName: 'Light Neutral',
+      shadeName: 'Light Neutral',
+      shadeDescription: 'Balanced light-neutral shade for effortless spot concealing and smoothing.',
+      sku: 'ELR-CNC-002',
+      swatchColor: '#E8CAB2',
+      finishType: 'Cream',
+      stock: 18,
+      productImageUrl: '/images/products/lumiere-concealer-three-quarter.webp',
+      swatchImageUrl: '/images/textures/concealer-light-neutral.webp',
+      textureImageUrl: '/images/textures/concealer-light-neutral.webp',
+      applicationImageUrl: '/images/products/lumiere-concealer-closeup.webp',
+    },
+  ],
+  'petal-veil-soft-focus-blush': [
+    {
+      variantName: 'Dusty Peony',
+      shadeName: 'Dusty Peony',
+      shadeDescription: 'Silky talc-free dusty rose powder that blurs pores with a natural flush.',
+      sku: 'ELR-BLS-001',
+      swatchColor: '#D2768C',
+      finishType: 'Powder',
+      stock: 16,
+      productImageUrl: '/images/products/petal-veil-blush.png',
+      swatchImageUrl: '/images/textures/blush-dusty-peony.webp',
+      textureImageUrl: '/images/textures/blush-dusty-peony.webp',
+      applicationImageUrl: '/images/products/petal-veil-blush-lifestyle.webp',
+    },
+    {
+      variantName: 'Baby Pink Bloom',
+      shadeName: 'Baby Pink Bloom',
+      shadeDescription: 'Airy pastel petal pink for fresh bright cheek dimension.',
+      sku: 'ELR-BLS-002',
+      swatchColor: '#F2A8BC',
+      finishType: 'Powder',
+      stock: 14,
+      productImageUrl: '/images/products/petal-veil-blush-open.webp',
+      swatchImageUrl: '/images/textures/blush-baby-pink.webp',
+      textureImageUrl: '/images/textures/blush-baby-pink.webp',
+      applicationImageUrl: '/images/products/petal-veil-blush-lifestyle.webp',
+    },
+    {
+      variantName: 'Warm Coral Veil',
+      shadeName: 'Warm Coral Veil',
+      shadeDescription: 'Sun-washed soft coral-peach mineral veil for warm golden glow.',
+      sku: 'ELR-BLS-003',
+      swatchColor: '#EA8E80',
+      finishType: 'Powder',
+      stock: 11,
+      productImageUrl: '/images/products/petal-veil-blush-closeup.webp',
+      swatchImageUrl: '/images/textures/blush-warm-coral.webp',
+      textureImageUrl: '/images/textures/blush-warm-coral.webp',
+      applicationImageUrl: '/images/products/petal-veil-blush-lifestyle.webp',
+    },
+  ],
+  'blush-hour-9-pan-eyeshadow-palette': [
+    {
+      variantName: 'Champagne Shimmer',
+      shadeName: 'Champagne Shimmer',
+      shadeDescription: 'Wet-look pearl champagne shimmer topper with luminous dimensional reflection.',
+      sku: 'ELR-EYE-001',
+      swatchColor: '#EBD6C3',
+      finishType: 'Shimmer',
+      stock: 12,
+      productImageUrl: '/images/products/blush-hour-palette.png',
+      swatchImageUrl: '/images/textures/eyeshadow-champagne-shimmer.webp',
+      textureImageUrl: '/images/textures/eyeshadow-champagne-shimmer.webp',
+      applicationImageUrl: '/images/products/blush-hour-palette-lifestyle.webp',
+    },
+    {
+      variantName: 'Rosewood Matte',
+      shadeName: 'Rosewood Matte',
+      shadeDescription: 'Ultra-buttery matte dusty rosewood crease and transition pigment.',
+      sku: 'ELR-EYE-002',
+      swatchColor: '#A66270',
+      finishType: 'Matte',
+      stock: 10,
+      productImageUrl: '/images/products/blush-hour-palette-closeup.webp',
+      swatchImageUrl: '/images/textures/eyeshadow-rosewood-matte.webp',
+      textureImageUrl: '/images/textures/eyeshadow-rosewood-matte.webp',
+      applicationImageUrl: '/images/products/blush-hour-palette-lifestyle.webp',
+    },
+    {
+      variantName: 'Dusty Plum Silk',
+      shadeName: 'Dusty Plum Silk',
+      shadeDescription: 'Soft-smoke mauve plum for effortless definition and twilight depth.',
+      sku: 'ELR-EYE-003',
+      swatchColor: '#804C66',
+      finishType: 'Satin',
+      stock: 9,
+      productImageUrl: '/images/products/blush-hour-palette-lifestyle.webp',
+      swatchImageUrl: '/images/textures/eyeshadow-dusty-plum.webp',
+      textureImageUrl: '/images/textures/eyeshadow-dusty-plum.webp',
+      applicationImageUrl: '/images/products/blush-hour-palette.png',
+    },
+  ],
+  'silk-lash-lengthening-mascara': [
+    {
+      variantName: 'Soft Espresso Black',
+      shadeName: 'Soft Espresso Black',
+      shadeDescription: 'Rich dark espresso-black tubing gel that lifts without clumping or flaking.',
+      sku: 'ELR-MSC-001',
+      swatchColor: '#302426',
+      finishType: 'Cream',
+      stock: 36,
+      productImageUrl: '/images/products/silk-lash-mascara.png',
+      swatchImageUrl: '/images/textures/mascara-soft-espresso.webp',
+      textureImageUrl: '/images/textures/mascara-soft-espresso.webp',
+      applicationImageUrl: '/images/products/silk-lash-mascara-closeup.webp',
+    },
+  ],
+  'rose-quartz-cellular-glow-serum': [
+    {
+      variantName: '30 ml Botanical Rose Drops',
+      shadeName: 'Damask Rose Drops',
+      shadeDescription: 'Translucent rosy multi-weight hyaluronic serum that absorbs to a dewy glass sheen.',
+      sku: 'ELR-SKN-001',
+      swatchColor: '#F4C6D4',
+      finishType: 'Liquid',
+      stock: 19,
+      productImageUrl: '/images/products/rose-quartz-serum.png',
+      swatchImageUrl: '/images/textures/serum-damask-rose.webp',
+      textureImageUrl: '/images/textures/serum-damask-rose.webp',
+      applicationImageUrl: '/images/products/rose-quartz-serum-lifestyle.webp',
+    },
+  ],
+  'cloud-hydra-whipped-creme': [
+    {
+      variantName: '50 ml Whipped Soufflé',
+      shadeName: 'Cloud Pink Crème',
+      shadeDescription: 'Airy triple-ceramide soufflé cream that cushions dry skin without heaviness.',
+      sku: 'ELR-SKN-002',
+      swatchColor: '#FCE8EF',
+      finishType: 'Cream',
+      stock: 27,
+      productImageUrl: '/images/products/cloud-hydra-cream.png',
+      swatchImageUrl: '/images/textures/cream-whipped-souffle.webp',
+      textureImageUrl: '/images/textures/cream-whipped-souffle.webp',
+      applicationImageUrl: '/images/products/cloud-hydra-cream-lifestyle.webp',
+    },
+  ],
+  'rosewater-dew-mist-toner': [
+    {
+      variantName: '100 ml Botanical Mist',
+      shadeName: 'Hydrosol Dew Mist',
+      shadeDescription: 'Micro-fine organic Damask rosewater cloud for instant hydration and makeup melt.',
+      sku: 'ELR-ESS-001',
+      swatchColor: '#F8E0E8',
+      finishType: 'Liquid',
+      stock: 44,
+      productImageUrl: '/images/products/rose-mist-toner.png',
+      swatchImageUrl: '/images/textures/mist-hydrosol-dew.webp',
+      textureImageUrl: '/images/textures/mist-hydrosol-dew.webp',
+      applicationImageUrl: '/images/products/rose-mist-toner-closeup.webp',
+    },
+  ],
+};
+
+function seedProductVariantsIdempotently(db) {
+  const existingVariantCount = db.prepare('SELECT COUNT(*) AS count FROM product_variants').get().count;
+  if (existingVariantCount > 0) return;
+
+  const prods = db.prepare('SELECT id, slug, stock FROM products').all();
+  const insVar = db.prepare(`
+    INSERT INTO product_variants (
+      product_id, variant_name, shade_name, shade_description, sku, swatch_color,
+      finish_type, price, stock, low_stock_threshold, is_active, sort_order,
+      product_image_url, swatch_image_url, texture_image_url, application_image_url
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+  `);
+  const insVarImg = db.prepare(`
+    INSERT INTO product_variant_images (variant_id, image_url, image_type, alt_text, is_primary, sort_order)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  const syncProdTotals = db.prepare(
+    'UPDATE products SET stock = ?, shade_or_size = ?, variations_json = ? WHERE id = ?'
+  );
+
+  for (const p of prods) {
+    const entries = PRODUCT_VARIANTS_SEED[p.slug];
+    if (!entries || entries.length === 0) continue;
+
+    let totalStock = 0;
+    const names = [];
+    entries.forEach((v, idx) => {
+      totalStock += v.stock;
+      names.push(v.variantName);
+      const r = insVar.run(
+        p.id,
+        v.variantName,
+        v.shadeName,
+        v.shadeDescription,
+        v.sku,
+        v.swatchColor,
+        v.finishType,
+        v.price ?? null,
+        v.stock,
+        8,
+        idx,
+        v.productImageUrl,
+        v.swatchImageUrl,
+        v.textureImageUrl,
+        v.applicationImageUrl || ''
+      );
+      const vid = r.lastInsertRowid;
+      insVarImg.run(vid, v.productImageUrl, 'product_angle', `${v.shadeName} product angle`, 1, 0);
+      if (v.swatchImageUrl) {
+        insVarImg.run(vid, v.swatchImageUrl, 'swatch', `${v.shadeName} swatch`, 0, 1);
+      }
+      if (v.textureImageUrl && v.textureImageUrl !== v.swatchImageUrl) {
+        insVarImg.run(vid, v.textureImageUrl, 'texture', `${v.shadeName} texture close-up`, 0, 2);
+      }
+      if (v.applicationImageUrl) {
+        insVarImg.run(vid, v.applicationImageUrl, 'application', `${v.shadeName} application view`, 0, 3);
+      }
+    });
+
+    syncProdTotals.run(totalStock, names[0], JSON.stringify(names), p.id);
   }
 }
 

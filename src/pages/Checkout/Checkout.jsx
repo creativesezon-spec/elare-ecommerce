@@ -227,6 +227,7 @@ export default function Checkout() {
       const res = await orderService.placeOrder({
         items: items.map((i) => ({
           productId: i.productId,
+          variantId: i.variantId || null,
           quantity: i.quantity,
           selectedVariant: i.shadeOrSize,
         })),

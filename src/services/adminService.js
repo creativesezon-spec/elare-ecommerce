@@ -45,6 +45,18 @@ export const adminService = {
     apiRequest(`/api/admin/products/${id}`, { method: 'PUT', body: payload }),
   deleteProduct: (id) =>
     apiRequest(`/api/admin/products/${id}`, { method: 'DELETE' }),
+  createVariant: (productId, payload) =>
+    apiRequest(`/api/admin/products/${productId}/variants`, {
+      method: 'POST',
+      body: payload,
+    }),
+  updateVariant: (variantId, payload) =>
+    apiRequest(`/api/admin/variants/${variantId}`, {
+      method: 'PUT',
+      body: payload,
+    }),
+  deleteVariant: (variantId) =>
+    apiRequest(`/api/admin/variants/${variantId}`, { method: 'DELETE' }),
 
   // Inventory & Stock Movements
   getInventory: (params = {}) =>

@@ -11,6 +11,7 @@ import {
   listCategories,
   listProducts,
   recalculateProductRating,
+  syncProductAggregateStock,
 } from '../models/productModel.js';
 import { sanitizeText } from '../middleware/validation.js';
 
@@ -65,6 +66,216 @@ export function getAdminProductDetail(req, res) {
     return res.status(404).json({ error: 'Product not found.' });
   }
   return res.json({ product });
+}
+
+function validateVariantPayload(v, productStatus = 'active', existingVariantId = null, db = null, productId = null) {
+  const variantName = sanitizeText(v?.variantName || v?.shadeName || '', 100);
+  const shadeName = sanitizeText(v?.shadeName || variantName, 80);
+  const shadeDescription = sanitizeText(v?.shadeDescription || '', 300);
+  const sku = sanitizeText(v?.sku || '', 50);
+  const swatchColor = /^#[0-9a-fA-F]{3,8}$/.test(String(v?.swatchColor || '').trim())
+    ? String(v.swatchColor).trim()
+    : '#B65D78';
+  const finishType = sanitizeText(v?.finishType || '', 40);
+  const hasCustomPrice = v?.price !== null && v?.price !== undefined && v?.price !== '';
+  const price = hasCustomPrice ? Number(v.price) : null;
+  const stock = Math.max(0, Number.parseInt(v?.stock ?? 0, 10) || 0);
+  const lowStockThreshold = Math.max(1, Number.parseInt(v?.lowStockThreshold ?? 8, 10) || 8);
+  const isActive = v?.isActive !== undefined ? Boolean(v.isActive) : true;
+  const productImageUrl = String(v?.productImageUrl || '').trim();
+  const swatchImageUrl = String(v?.swatchImageUrl || '').trim();
+  const textureImageUrl = String(v?.textureImageUrl || '').trim();
+  const applicationImageUrl = String(v?.applicationImageUrl || '').trim();
+
+  if (!variantName || variantName.length < 2) {
+    return { error: 'Each product variant requires a valid variant and shade name.' };
+  }
+  if (price !== null && (!Number.isFinite(price) || price < 149 || price > 499)) {
+    return { error: `Variant "${variantName}" price must be between ₱149 and ₱499.` };
+  }
+  if (isActive && productStatus === 'active' && !productImageUrl && !textureImageUrl) {
+    return { error: `Active variant "${variantName}" requires at least a variant image or texture preview before publishing.` };
+  }
+  if (db && sku) {
+    const dup = db
+      .prepare(
+        existingVariantId
+          ? 'SELECT id FROM product_variants WHERE LOWER(sku) = LOWER(?) AND id != ?'
+          : productId
+          ? 'SELECT id FROM product_variants WHERE LOWER(sku) = LOWER(?) AND product_id != ?'
+          : 'SELECT id FROM product_variants WHERE LOWER(sku) = LOWER(?)'
+      )
+      .get(...(existingVariantId ? [sku, existingVariantId] : productId ? [sku, productId] : [sku]));
+    if (dup) {
+      return { error: `SKU "${sku}" is already assigned to another variant.` };
+    }
+  }
+
+  const swatchPosX =
+    v?.swatchPosX !== null && v?.swatchPosX !== undefined && v?.swatchPosX !== ''
+      ? Math.min(98, Math.max(2, Number(v.swatchPosX)))
+      : null;
+  const swatchPosY =
+    v?.swatchPosY !== null && v?.swatchPosY !== undefined && v?.swatchPosY !== ''
+      ? Math.min(98, Math.max(2, Number(v.swatchPosY)))
+      : null;
+  const swatchAngle =
+    v?.swatchAngle !== null && v?.swatchAngle !== undefined && v?.swatchAngle !== ''
+      ? Number(v.swatchAngle)
+      : -42;
+
+  return {
+    data: {
+      variantName,
+      shadeName,
+      shadeDescription,
+      sku,
+      swatchColor,
+      finishType,
+      price,
+      stock,
+      lowStockThreshold,
+      isActive: isActive ? 1 : 0,
+      productImageUrl,
+      swatchImageUrl,
+      textureImageUrl,
+      applicationImageUrl,
+      swatchPosX: Number.isFinite(swatchPosX) ? swatchPosX : null,
+      swatchPosY: Number.isFinite(swatchPosY) ? swatchPosY : null,
+      swatchAngle: Number.isFinite(swatchAngle) ? swatchAngle : -42,
+    },
+  };
+}
+
+function saveVariantImages(db, variantId, v) {
+  db.prepare('DELETE FROM product_variant_images WHERE variant_id = ?').run(variantId);
+  const ins = db.prepare(`
+    INSERT INTO product_variant_images (variant_id, image_url, image_type, alt_text, is_primary, sort_order)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  let order = 0;
+  if (v.productImageUrl) {
+    ins.run(variantId, v.productImageUrl, 'product_angle', `${v.shadeName} product angle`, 1, order++);
+  }
+  if (v.swatchImageUrl) {
+    ins.run(variantId, v.swatchImageUrl, 'swatch', `${v.shadeName} swatch`, v.productImageUrl ? 0 : 1, order++);
+  }
+  if (v.textureImageUrl && v.textureImageUrl !== v.swatchImageUrl) {
+    ins.run(variantId, v.textureImageUrl, 'texture', `${v.shadeName} texture close-up`, 0, order++);
+  }
+  if (v.applicationImageUrl) {
+    ins.run(variantId, v.applicationImageUrl, 'application', `${v.shadeName} application view`, 0, order++);
+  }
+}
+
+function syncProductVariantsList(db, productId, rawVariants, productStatus, defaultImgUrl) {
+  if (!Array.isArray(rawVariants)) return null;
+
+  const validated = [];
+  const seenSkus = new Set();
+  for (const item of rawVariants) {
+    const candidate = {
+      ...item,
+      productImageUrl:
+        item?.productImageUrl !== undefined ? item.productImageUrl : defaultImgUrl,
+    };
+    const res = validateVariantPayload(candidate, productStatus, item?.id || null, db, productId);
+    if (res.error) return { error: res.error };
+    if (res.data.sku) {
+      const lower = res.data.sku.toLowerCase();
+      if (seenSkus.has(lower)) {
+        return { error: `Duplicate variant SKU "${res.data.sku}" within product.` };
+      }
+      seenSkus.add(lower);
+    }
+    validated.push({ id: item?.id ? Number(item.id) : null, data: res.data });
+  }
+
+  const existingIds = db
+    .prepare('SELECT id FROM product_variants WHERE product_id = ?')
+    .all(productId)
+    .map((r) => r.id);
+  const keepIds = new Set(validated.filter((v) => v.id).map((v) => v.id));
+
+  for (const eid of existingIds) {
+    if (!keepIds.has(eid)) {
+      db.prepare('DELETE FROM product_variants WHERE id = ? AND product_id = ?').run(eid, productId);
+    }
+  }
+
+  const updVar = db.prepare(`
+    UPDATE product_variants
+    SET variant_name = ?, shade_name = ?, shade_description = ?, sku = ?, swatch_color = ?,
+        finish_type = ?, price = ?, stock = ?, low_stock_threshold = ?, is_active = ?,
+        sort_order = ?, product_image_url = ?, swatch_image_url = ?, texture_image_url = ?,
+        application_image_url = ?, swatch_pos_x = ?, swatch_pos_y = ?, swatch_angle = ?,
+        updated_at = datetime('now')
+    WHERE id = ? AND product_id = ?
+  `);
+  const insVar = db.prepare(`
+    INSERT INTO product_variants (
+      product_id, variant_name, shade_name, shade_description, sku, swatch_color,
+      finish_type, price, stock, low_stock_threshold, is_active, sort_order,
+      product_image_url, swatch_image_url, texture_image_url, application_image_url,
+      swatch_pos_x, swatch_pos_y, swatch_angle
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  validated.forEach((entry, idx) => {
+    const d = entry.data;
+    let vid = entry.id;
+    if (vid && existingIds.includes(vid)) {
+      updVar.run(
+        d.variantName,
+        d.shadeName,
+        d.shadeDescription,
+        d.sku,
+        d.swatchColor,
+        d.finishType,
+        d.price,
+        d.stock,
+        d.lowStockThreshold,
+        d.isActive,
+        idx,
+        d.productImageUrl,
+        d.swatchImageUrl,
+        d.textureImageUrl,
+        d.applicationImageUrl,
+        d.swatchPosX,
+        d.swatchPosY,
+        d.swatchAngle,
+        vid,
+        productId
+      );
+    } else {
+      const ins = insVar.run(
+        productId,
+        d.variantName,
+        d.shadeName,
+        d.shadeDescription,
+        d.sku,
+        d.swatchColor,
+        d.finishType,
+        d.price,
+        d.stock,
+        d.lowStockThreshold,
+        d.isActive,
+        idx,
+        d.productImageUrl,
+        d.swatchImageUrl,
+        d.textureImageUrl,
+        d.applicationImageUrl,
+        d.swatchPosX,
+        d.swatchPosY,
+        d.swatchAngle
+      );
+      vid = ins.lastInsertRowid;
+    }
+    saveVariantImages(db, vid, d);
+  });
+
+  syncProductAggregateStock(db, productId);
+  return { ok: true };
 }
 
 function validateAndNormalizeImages(imagesInput, fallbackUrl) {
@@ -136,6 +347,7 @@ export function createAdminProduct(req, res) {
     ? body.variations.map((v) => sanitizeText(v, 80)).filter(Boolean)
     : [shadeOrSize];
 
+  const swatchCompositionImage = String(body.swatchCompositionImage || '').trim();
   const effectiveStatus = stock <= 0 && status === 'active' ? 'out_of_stock' : status;
 
   const ins = db
@@ -144,9 +356,9 @@ export function createAdminProduct(req, res) {
         slug, sku, name, brand, product_type, category_slug, short_description,
         full_description, ingredients, how_to_use, shade_or_size, variations_json,
         price, original_price, cost_price, discount_percent, stock,
-        low_stock_threshold, status, image_url, gallery_urls,
+        low_stock_threshold, status, image_url, swatch_composition_image, gallery_urls,
         is_featured, is_bestseller, is_new_arrival
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
       slug,
@@ -169,6 +381,7 @@ export function createAdminProduct(req, res) {
       lowStockThreshold,
       effectiveStatus,
       primaryUrl,
+      swatchCompositionImage,
       JSON.stringify(images.map((i) => i.url)),
       body.isFeatured ? 1 : 0,
       body.isBestseller ? 1 : 0,
@@ -181,13 +394,24 @@ export function createAdminProduct(req, res) {
   );
   images.forEach((img, idx) => insImg.run(productId, img.url, img.viewLabel, idx));
 
-  if (stock > 0) {
+  if (Array.isArray(body.variants) && body.variants.length > 0) {
+    const varSync = syncProductVariantsList(db, productId, body.variants, effectiveStatus, primaryUrl);
+    if (varSync?.error) {
+      db.prepare('DELETE FROM products WHERE id = ?').run(productId);
+      return res.status(400).json({ error: varSync.error });
+    }
+  }
+
+  const finalProdRow = db.prepare('SELECT stock, status FROM products WHERE id = ?').get(productId);
+  const finalStock = finalProdRow ? finalProdRow.stock : stock;
+
+  if (finalStock > 0) {
     db.prepare(`
       INSERT INTO stock_movements (
         product_id, movement_type, previous_stock, quantity_delta, new_stock,
         reason, admin_id, admin_name
       ) VALUES (?, 'initial_intake', 0, ?, ?, 'New Product Initial Stock', ?, ?)
-    `).run(productId, stock, stock, req.adminUser.id, req.adminUser.fullName);
+    `).run(productId, finalStock, finalStock, req.adminUser.id, req.adminUser.fullName);
   }
 
   recordAuditLog(db, {
@@ -195,7 +419,7 @@ export function createAdminProduct(req, res) {
     action: 'PRODUCT_CREATED',
     entityType: 'product',
     entityId: productId,
-    newValue: { name, sku, price, stock, status: effectiveStatus },
+    newValue: { name, sku, price, stock: finalStock, status: finalProdRow?.status || effectiveStatus },
     reference: sku,
     ipAddress: req.ip,
   });
@@ -271,13 +495,18 @@ export function updateAdminProduct(req, res) {
     cleanImgs.forEach((img, idx) => insImg.run(id, img.url, img.viewLabel, idx));
   }
 
+  const swatchCompositionImage =
+    body.swatchCompositionImage !== undefined
+      ? String(body.swatchCompositionImage || '').trim()
+      : existing.swatch_composition_image || '';
+
   db.prepare(`
     UPDATE products
     SET sku = ?, name = ?, brand = ?, product_type = ?, category_slug = ?,
         short_description = ?, full_description = ?, ingredients = ?, how_to_use = ?,
         shade_or_size = ?, variations_json = ?, price = ?, original_price = ?,
         cost_price = ?, discount_percent = ?, low_stock_threshold = ?, status = ?,
-        image_url = ?, gallery_urls = ?,
+        image_url = ?, swatch_composition_image = ?, gallery_urls = ?,
         is_featured = ?, is_bestseller = ?, is_new_arrival = ?,
         updated_at = datetime('now')
     WHERE id = ?
@@ -300,12 +529,20 @@ export function updateAdminProduct(req, res) {
     lowStockThreshold,
     status,
     primaryUrl,
+    swatchCompositionImage,
     galleryUrlsJson,
     body.isFeatured !== undefined ? (body.isFeatured ? 1 : 0) : existing.is_featured,
     body.isBestseller !== undefined ? (body.isBestseller ? 1 : 0) : existing.is_bestseller,
     body.isNewArrival !== undefined ? (body.isNewArrival ? 1 : 0) : existing.is_new_arrival,
     id
   );
+
+  if (Array.isArray(body.variants)) {
+    const varSync = syncProductVariantsList(db, id, body.variants, status, primaryUrl);
+    if (varSync?.error) {
+      return res.status(400).json({ error: varSync.error });
+    }
+  }
 
   recordAuditLog(db, {
     admin: req.adminUser,
@@ -320,6 +557,177 @@ export function updateAdminProduct(req, res) {
 
   const updated = findProductBySlugOrId(db, id, { includeUnpublished: true });
   return res.json({ message: `${name} updated.`, product: updated });
+}
+
+export function createProductVariant(req, res) {
+  const db = getDb();
+  const productId = Number.parseInt(req.params.id, 10);
+  const prod = db.prepare('SELECT id, name, image_url, status FROM products WHERE id = ?').get(productId);
+  if (!prod) return res.status(404).json({ error: 'Product not found.' });
+
+  const parsed = validateVariantPayload(
+    {
+      ...req.body,
+      productImageUrl:
+        req.body?.productImageUrl !== undefined ? req.body.productImageUrl : prod.image_url,
+    },
+    prod.status,
+    null,
+    db
+  );
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+  const sortOrder = db
+    .prepare('SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM product_variants WHERE product_id = ?')
+    .get(productId).next;
+
+  const ins = db
+    .prepare(`
+      INSERT INTO product_variants (
+        product_id, variant_name, shade_name, shade_description, sku, swatch_color,
+        finish_type, price, stock, low_stock_threshold, is_active, sort_order,
+        product_image_url, swatch_image_url, texture_image_url, application_image_url,
+        swatch_pos_x, swatch_pos_y, swatch_angle
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+    .run(
+      productId,
+      d.variantName,
+      d.shadeName,
+      d.shadeDescription,
+      d.sku,
+      d.swatchColor,
+      d.finishType,
+      d.price,
+      d.stock,
+      d.lowStockThreshold,
+      d.isActive,
+      sortOrder,
+      d.productImageUrl,
+      d.swatchImageUrl,
+      d.textureImageUrl,
+      d.applicationImageUrl,
+      d.swatchPosX,
+      d.swatchPosY,
+      d.swatchAngle
+    );
+  saveVariantImages(db, ins.lastInsertRowid, d);
+  syncProductAggregateStock(db, productId);
+
+  recordAuditLog(db, {
+    admin: req.adminUser,
+    action: 'VARIANT_CREATED',
+    entityType: 'product_variant',
+    entityId: ins.lastInsertRowid,
+    newValue: { productId, variantName: d.variantName, sku: d.sku, stock: d.stock },
+    reference: d.sku,
+    ipAddress: req.ip,
+  });
+
+  const updated = findProductBySlugOrId(db, productId, { includeUnpublished: true });
+  return res.status(201).json({ message: `Variant "${d.variantName}" added.`, product: updated });
+}
+
+export function updateProductVariant(req, res) {
+  const db = getDb();
+  const variantId = Number.parseInt(req.params.variantId, 10);
+  const existing = db.prepare('SELECT * FROM product_variants WHERE id = ?').get(variantId);
+  if (!existing) return res.status(404).json({ error: 'Variant not found.' });
+
+  const prod = db.prepare('SELECT id, status, image_url FROM products WHERE id = ?').get(existing.product_id);
+  const parsed = validateVariantPayload(
+    {
+      variantName: req.body?.variantName ?? existing.variant_name,
+      shadeName: req.body?.shadeName ?? existing.shade_name,
+      shadeDescription: req.body?.shadeDescription ?? existing.shade_description,
+      sku: req.body?.sku ?? existing.sku,
+      swatchColor: req.body?.swatchColor ?? existing.swatch_color,
+      finishType: req.body?.finishType ?? existing.finish_type,
+      price: req.body?.price !== undefined ? req.body.price : existing.price,
+      stock: req.body?.stock ?? existing.stock,
+      lowStockThreshold: req.body?.lowStockThreshold ?? existing.low_stock_threshold,
+      isActive: req.body?.isActive ?? existing.is_active === 1,
+      productImageUrl: req.body?.productImageUrl ?? (existing.product_image_url || prod?.image_url || ''),
+      swatchImageUrl: req.body?.swatchImageUrl ?? existing.swatch_image_url,
+      textureImageUrl: req.body?.textureImageUrl ?? existing.texture_image_url,
+      applicationImageUrl: req.body?.applicationImageUrl ?? existing.application_image_url,
+      swatchPosX: req.body?.swatchPosX !== undefined ? req.body.swatchPosX : existing.swatch_pos_x,
+      swatchPosY: req.body?.swatchPosY !== undefined ? req.body.swatchPosY : existing.swatch_pos_y,
+      swatchAngle: req.body?.swatchAngle !== undefined ? req.body.swatchAngle : existing.swatch_angle,
+    },
+    prod?.status || 'active',
+    variantId,
+    db
+  );
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+
+  db.prepare(`
+    UPDATE product_variants
+    SET variant_name = ?, shade_name = ?, shade_description = ?, sku = ?, swatch_color = ?,
+        finish_type = ?, price = ?, stock = ?, low_stock_threshold = ?, is_active = ?,
+        product_image_url = ?, swatch_image_url = ?, texture_image_url = ?,
+        application_image_url = ?, swatch_pos_x = ?, swatch_pos_y = ?, swatch_angle = ?,
+        updated_at = datetime('now')
+    WHERE id = ?
+  `).run(
+    d.variantName,
+    d.shadeName,
+    d.shadeDescription,
+    d.sku,
+    d.swatchColor,
+    d.finishType,
+    d.price,
+    d.stock,
+    d.lowStockThreshold,
+    d.isActive,
+    d.productImageUrl,
+    d.swatchImageUrl,
+    d.textureImageUrl,
+    d.applicationImageUrl,
+    d.swatchPosX,
+    d.swatchPosY,
+    d.swatchAngle,
+    variantId
+  );
+  saveVariantImages(db, variantId, d);
+  syncProductAggregateStock(db, existing.product_id);
+
+  recordAuditLog(db, {
+    admin: req.adminUser,
+    action: 'VARIANT_UPDATED',
+    entityType: 'product_variant',
+    entityId: variantId,
+    previousValue: { variantName: existing.variant_name, stock: existing.stock },
+    newValue: { variantName: d.variantName, stock: d.stock, isActive: Boolean(d.isActive) },
+    reference: d.sku,
+    ipAddress: req.ip,
+  });
+
+  const updated = findProductBySlugOrId(db, existing.product_id, { includeUnpublished: true });
+  return res.json({ message: `Variant "${d.variantName}" updated.`, product: updated });
+}
+
+export function deleteProductVariant(req, res) {
+  const db = getDb();
+  const variantId = Number.parseInt(req.params.variantId, 10);
+  const existing = db.prepare('SELECT * FROM product_variants WHERE id = ?').get(variantId);
+  if (!existing) return res.status(404).json({ error: 'Variant not found.' });
+
+  db.prepare('DELETE FROM product_variants WHERE id = ?').run(variantId);
+  syncProductAggregateStock(db, existing.product_id);
+
+  recordAuditLog(db, {
+    admin: req.adminUser,
+    action: 'VARIANT_DELETED',
+    entityType: 'product_variant',
+    entityId: variantId,
+    previousValue: { variantName: existing.variant_name, sku: existing.sku },
+    ipAddress: req.ip,
+  });
+
+  const updated = findProductBySlugOrId(db, existing.product_id, { includeUnpublished: true });
+  return res.json({ message: `Variant "${existing.variant_name}" deleted.`, product: updated });
 }
 
 export function deleteAdminProduct(req, res) {
@@ -383,12 +791,19 @@ export function getAdminInventory(req, res) {
     .all()
     .map(formatProductRow);
 
+  products = attachImagesToProducts(db, products, { includeInactiveVariants: true });
+
   if (search) {
     products = products.filter(
       (p) =>
         p.name.toLowerCase().includes(search) ||
         p.sku.toLowerCase().includes(search) ||
-        p.categoryName.toLowerCase().includes(search)
+        p.categoryName.toLowerCase().includes(search) ||
+        (p.variants || []).some(
+          (v) =>
+            v.variantName.toLowerCase().includes(search) ||
+            v.sku.toLowerCase().includes(search)
+        )
     );
   }
 
@@ -419,6 +834,7 @@ export function getAdminInventory(req, res) {
 export function restockProduct(req, res) {
   const db = getDb();
   const productId = Number.parseInt(req.body?.productId, 10);
+  const variantId = req.body?.variantId ? Number.parseInt(req.body.variantId, 10) : null;
   const quantityAdded = Number.parseInt(req.body?.quantity, 10);
   const supplier = sanitizeText(req.body?.supplier || '', 120);
   const referenceNumber = sanitizeText(req.body?.referenceNumber || '', 80);
@@ -431,29 +847,45 @@ export function restockProduct(req, res) {
   const prod = db.prepare('SELECT id, name, sku, stock, status FROM products WHERE id = ?').get(productId);
   if (!prod) return res.status(404).json({ error: 'Product not found.' });
 
-  const previousStock = prod.stock;
+  const variant = variantId
+    ? db.prepare('SELECT * FROM product_variants WHERE id = ? AND product_id = ?').get(variantId, prod.id)
+    : null;
+  if (variantId && !variant) {
+    return res.status(404).json({ error: 'Selected variant not found for this product.' });
+  }
+
+  const previousStock = variant ? variant.stock : prod.stock;
   const newStock = previousStock + quantityAdded;
   const nextStatus = prod.status === 'out_of_stock' ? 'active' : prod.status;
 
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.prepare(
-      "UPDATE products SET stock = ?, status = ?, updated_at = datetime('now') WHERE id = ?"
-    ).run(newStock, nextStatus, prod.id);
+    if (variant) {
+      db.prepare("UPDATE product_variants SET stock = ?, updated_at = datetime('now') WHERE id = ?").run(
+        newStock,
+        variant.id
+      );
+      syncProductAggregateStock(db, prod.id);
+    } else {
+      db.prepare(
+        "UPDATE products SET stock = ?, status = ?, updated_at = datetime('now') WHERE id = ?"
+      ).run(newStock, nextStatus, prod.id);
+    }
 
     db.prepare(`
       INSERT INTO stock_movements (
-        product_id, movement_type, previous_stock, quantity_delta, new_stock,
+        product_id, variant_id, movement_type, previous_stock, quantity_delta, new_stock,
         reason, supplier, reference_number, notes, admin_id, admin_name
-      ) VALUES (?, 'restock', ?, ?, ?, 'Supplier Stock Replenishment', ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, 'restock', ?, ?, ?, 'Supplier Stock Replenishment', ?, ?, ?, ?, ?)
     `).run(
       prod.id,
+      variant?.id || null,
       previousStock,
       quantityAdded,
       newStock,
       supplier,
       referenceNumber,
-      notes,
+      variant ? `${variant.variant_name}${notes ? ` — ${notes}` : ''}` : notes,
       req.adminUser.id,
       req.adminUser.fullName
     );
@@ -463,9 +895,9 @@ export function restockProduct(req, res) {
       action: 'INVENTORY_REPLENISHED',
       entityType: 'inventory',
       entityId: prod.id,
-      previousValue: { stock: previousStock },
-      newValue: { stock: newStock, added: quantityAdded },
-      reference: referenceNumber || prod.sku,
+      previousValue: { stock: previousStock, variantId: variant?.id || null },
+      newValue: { stock: newStock, added: quantityAdded, variantId: variant?.id || null },
+      reference: referenceNumber || variant?.sku || prod.sku,
       ipAddress: req.ip,
     });
 
@@ -475,8 +907,9 @@ export function restockProduct(req, res) {
     return res.status(500).json({ error: 'Failed to update stock.' });
   }
 
+  const targetName = variant ? `${prod.name} (${variant.variant_name})` : prod.name;
   return res.json({
-    message: `Added ${quantityAdded} units to ${prod.name}. Updated stock: ${newStock}.`,
+    message: `Added ${quantityAdded} units to ${targetName}. Updated stock: ${newStock}.`,
     previousStock,
     newStock,
   });
@@ -485,6 +918,7 @@ export function restockProduct(req, res) {
 export function adjustStock(req, res) {
   const db = getDb();
   const productId = Number.parseInt(req.body?.productId, 10);
+  const variantId = req.body?.variantId ? Number.parseInt(req.body.variantId, 10) : null;
   const delta = Number.parseInt(req.body?.delta, 10);
   const reason = sanitizeText(req.body?.reason, 120);
   const notes = sanitizeText(req.body?.notes || '', 300);
@@ -501,7 +935,14 @@ export function adjustStock(req, res) {
     .get(productId);
   if (!prod) return res.status(404).json({ error: 'Product not found.' });
 
-  const previousStock = prod.stock;
+  const variant = variantId
+    ? db.prepare('SELECT * FROM product_variants WHERE id = ? AND product_id = ?').get(variantId, prod.id)
+    : null;
+  if (variantId && !variant) {
+    return res.status(404).json({ error: 'Selected variant not found for this product.' });
+  }
+
+  const previousStock = variant ? variant.stock : prod.stock;
   const newStock = previousStock + delta;
   if (newStock < 0) {
     return res.status(400).json({ error: 'Adjustment cannot reduce stock below 0.' });
@@ -516,41 +957,52 @@ export function adjustStock(req, res) {
 
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.prepare(
-      "UPDATE products SET stock = ?, status = ?, updated_at = datetime('now') WHERE id = ?"
-    ).run(newStock, nextStatus, prod.id);
+    if (variant) {
+      db.prepare("UPDATE product_variants SET stock = ?, updated_at = datetime('now') WHERE id = ?").run(
+        newStock,
+        variant.id
+      );
+      syncProductAggregateStock(db, prod.id);
+    } else {
+      db.prepare(
+        "UPDATE products SET stock = ?, status = ?, updated_at = datetime('now') WHERE id = ?"
+      ).run(newStock, nextStatus, prod.id);
+    }
 
     db.prepare(`
       INSERT INTO stock_movements (
-        product_id, movement_type, previous_stock, quantity_delta, new_stock,
+        product_id, variant_id, movement_type, previous_stock, quantity_delta, new_stock,
         reason, notes, admin_id, admin_name
-      ) VALUES (?, 'manual_adjustment', ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, 'manual_adjustment', ?, ?, ?, ?, ?, ?, ?)
     `).run(
       prod.id,
+      variant?.id || null,
       previousStock,
       delta,
       newStock,
       reason,
-      notes,
+      variant ? `${variant.variant_name}${notes ? ` — ${notes}` : ''}` : notes,
       req.adminUser.id,
       req.adminUser.fullName
     );
 
+    const threshold = variant ? variant.low_stock_threshold : prod.low_stock_threshold;
+    const label = variant ? `${prod.name} (${variant.variant_name})` : prod.name;
     if (newStock <= 0) {
       createAdminNotification(db, {
         category: 'inventory',
         severity: 'danger',
-        title: `Out of Stock: ${prod.name}`,
-        message: `${prod.name} stock adjusted to 0 (${reason}).`,
+        title: `Out of Stock: ${label}`,
+        message: `${label} stock adjusted to 0 (${reason}).`,
         linkUrl: '/admin/inventory',
         targetRole: 'inventory_manager',
       });
-    } else if (newStock <= prod.low_stock_threshold) {
+    } else if (newStock <= threshold) {
       createAdminNotification(db, {
         category: 'inventory',
         severity: 'warning',
-        title: `Low Stock Alert: ${prod.name}`,
-        message: `Low Stock Alert: ${prod.name} has only ${newStock} unit(s) remaining.`,
+        title: `Low Stock Alert: ${label}`,
+        message: `Low Stock Alert: ${label} has only ${newStock} unit(s) remaining.`,
         linkUrl: '/admin/inventory',
         targetRole: 'inventory_manager',
       });
@@ -561,9 +1013,9 @@ export function adjustStock(req, res) {
       action: delta > 0 ? 'INVENTORY_ADJUSTED_UP' : 'INVENTORY_REDUCED',
       entityType: 'inventory',
       entityId: prod.id,
-      previousValue: { stock: previousStock },
-      newValue: { stock: newStock, delta, reason },
-      reference: prod.sku,
+      previousValue: { stock: previousStock, variantId: variant?.id || null },
+      newValue: { stock: newStock, delta, reason, variantId: variant?.id || null },
+      reference: variant?.sku || prod.sku,
       ipAddress: req.ip,
     });
 
@@ -573,8 +1025,9 @@ export function adjustStock(req, res) {
     return res.status(500).json({ error: 'Failed to record stock adjustment.' });
   }
 
+  const label = variant ? `${prod.name} (${variant.variant_name})` : prod.name;
   return res.json({
-    message: `Adjusted ${prod.name} stock from ${previousStock} to ${newStock} (${reason}).`,
+    message: `Adjusted ${label} stock from ${previousStock} to ${newStock} (${reason}).`,
     previousStock,
     newStock,
   });
@@ -948,7 +1401,7 @@ export function uploadAdminMedia(req, res) {
   const db = getDb();
   const dataUrl = String(req.body?.dataUrl || '');
   const originalName = sanitizeText(req.body?.filename || 'upload.png', 120);
-  const folder = ['products', 'banners', 'brand', 'uploads'].includes(req.body?.folder)
+  const folder = ['products', 'banners', 'brand', 'textures', 'swatches', 'uploads'].includes(req.body?.folder)
     ? req.body.folder
     : 'uploads';
   const altText = sanitizeText(req.body?.altText || originalName, 140);
@@ -989,7 +1442,21 @@ export function uploadAdminMedia(req, res) {
     ipAddress: req.ip,
   });
 
-  return getAdminMedia(req, res);
+  const rows = db.prepare('SELECT * FROM media_library ORDER BY id DESC').all();
+  return res.json({
+    uploadedUrl: url,
+    media: rows.map((m) => ({
+      id: m.id,
+      filename: m.filename,
+      originalName: m.original_name,
+      url: m.url,
+      mimeType: m.mime_type,
+      sizeBytes: m.size_bytes,
+      folder: m.folder,
+      altText: m.alt_text,
+      createdAt: m.created_at,
+    })),
+  });
 }
 
 export function deleteAdminMedia(req, res) {
@@ -1011,7 +1478,21 @@ export function deleteAdminMedia(req, res) {
     previousValue: { url: item.url },
     ipAddress: req.ip,
   });
-  return getAdminMedia(req, res);
+  const rows = db.prepare('SELECT * FROM media_library ORDER BY id DESC').all();
+  return res.json({
+    uploadedUrl: url,
+    media: rows.map((m) => ({
+      id: m.id,
+      filename: m.filename,
+      originalName: m.original_name,
+      url: m.url,
+      mimeType: m.mime_type,
+      sizeBytes: m.size_bytes,
+      folder: m.folder,
+      altText: m.alt_text,
+      createdAt: m.created_at,
+    })),
+  });
 }
 
 export function getAdminReviews(req, res) {

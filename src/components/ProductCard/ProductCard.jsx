@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Eye, Heart, ShoppingBag, Star } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -6,12 +7,24 @@ import { useToast } from '../../context/ToastContext';
 import { formatCurrency } from '../../utils/formatters';
 import { describeDestinationLabel } from '../../utils/navigationContext';
 import ProductImageCarousel from '../products/ProductImageCarousel';
+import SwatchSelector from '../products/SwatchSelector';
 
 export default function ProductCard({ product, onQuickView }) {
   const { user, wishlistIds, toggleWishlist } = useAuth();
   const { addItem, openDrawer } = useCart();
   const { showToast } = useToast();
   const location = useLocation();
+
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  const defaultVariant =
+    variants.find((v) => v.isActive && v.stock > 0) || variants[0] || null;
+  const [selectedVariant, setSelectedVariant] = useState(defaultVariant);
+
+  useEffect(() => {
+    setSelectedVariant(
+      variants.find((v) => v.isActive && v.stock > 0) || variants[0] || null
+    );
+  }, [product.id]);
 
   const linkState = {
     from: `${location.pathname}${location.search}`,
@@ -20,11 +33,38 @@ export default function ProductCard({ product, onQuickView }) {
 
   const isWishlisted = wishlistIds.includes(product.id);
   const hasReviews = Number(product.reviewCount) > 0;
+  const activeStock = selectedVariant
+    ? Number(selectedVariant.stock ?? 0)
+    : Number(product.stock ?? 0);
+  const activePrice = Number(
+    selectedVariant?.effectivePrice ?? selectedVariant?.price ?? product.price
+  );
+  const activeImg = selectedVariant?.productImageUrl || product.imageUrl;
+  const productUrl = `/product/${product.slug}${
+    selectedVariant ? `?variant=${selectedVariant.id}` : ''
+  }`;
+
+  const cardImages = (() => {
+    const baseImgs = Array.isArray(product.images) ? product.images : [];
+    if (!selectedVariant?.productImageUrl) return baseImgs;
+    if (baseImgs[0]?.url === selectedVariant.productImageUrl) return baseImgs;
+    return [
+      {
+        id: `var-${selectedVariant.id}`,
+        url: selectedVariant.productImageUrl,
+        viewLabel: selectedVariant.shadeName || selectedVariant.variantName,
+      },
+      ...baseImgs.filter((im) => im.url !== selectedVariant.productImageUrl),
+    ];
+  })();
 
   const handleAddToCart = async () => {
     try {
-      await addItem(product, 1);
-      showToast(`${product.name} added to your bag.`, 'success');
+      await addItem(product, 1, selectedVariant);
+      showToast(
+        `${product.name}${selectedVariant ? ` (${selectedVariant.shadeName || selectedVariant.variantName})` : ''} added to your bag.`,
+        'success'
+      );
       openDrawer();
     } catch (err) {
       showToast(err.message || 'Could not add item to bag.', 'error');
@@ -37,7 +77,10 @@ export default function ProductCard({ product, onQuickView }) {
       return;
     }
     try {
-      const res = await toggleWishlist(product.id);
+      const res = await toggleWishlist(product.id, {
+        variantId: selectedVariant?.id || null,
+        selectedVariant: selectedVariant?.variantName || product.shadeOrSize,
+      });
       showToast(res.message, 'success');
     } catch (err) {
       showToast(err.message || 'Could not update wishlist.', 'error');
@@ -81,25 +124,34 @@ export default function ProductCard({ product, onQuickView }) {
         </div>
 
         <ProductImageCarousel
-          images={product.images}
-          fallbackUrl={product.imageUrl}
+          images={cardImages}
+          fallbackUrl={activeImg}
           productName={product.name}
-          to={`/product/${product.slug}`}
+          to={productUrl}
         />
       </div>
 
       <div className="product-body">
         <span className="product-category-label">{product.categoryName}</span>
         <h3 className="product-title">
-          <Link to={`/product/${product.slug}`} state={linkState}>
+          <Link to={productUrl} state={linkState}>
             {product.name}
           </Link>
         </h3>
         <p className="product-desc">{product.shortDescription}</p>
 
+        {variants.length > 1 && (
+          <SwatchSelector
+            variants={variants}
+            selectedVariant={selectedVariant}
+            onSelect={setSelectedVariant}
+            compact
+          />
+        )}
+
         <div className="product-meta-row">
           <div className="product-price-wrap">
-            <span className="product-price">{formatCurrency(product.price)}</span>
+            <span className="product-price">{formatCurrency(activePrice)}</span>
             {product.originalPrice && (
               <span className="product-price-old">
                 {formatCurrency(product.originalPrice)}
@@ -126,10 +178,10 @@ export default function ProductCard({ product, onQuickView }) {
             type="button"
             className="btn btn-primary btn-sm"
             onClick={handleAddToCart}
-            disabled={product.stock <= 0}
+            disabled={activeStock <= 0}
           >
             <ShoppingBag size={15} />
-            {product.stock > 0 ? 'Add to Cart' : 'Out of Stock'}
+            {activeStock > 0 ? 'Add to Cart' : 'Out of Stock'}
           </button>
           {onQuickView && (
             <button

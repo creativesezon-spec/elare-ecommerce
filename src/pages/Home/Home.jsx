@@ -31,6 +31,29 @@ const TESTIMONIALS = [
   },
 ];
 
+function renderHeroHeadline(rawTitle) {
+  const text = String(rawTitle || '').trim();
+  if (!text) {
+    return (
+      <>
+        Breathe in beauty. <span>Wear Elaré.</span>
+      </>
+    );
+  }
+  const match = text.match(/^(.*?)(\s*)(Wear Elar[eé]\.?)(.*)$/i);
+  if (match) {
+    return (
+      <>
+        {match[1]}
+        {match[2]}
+        <span>{match[3]}</span>
+        {match[4]}
+      </>
+    );
+  }
+  return text;
+}
+
 export default function Home() {
   const [categories, setCategories] = useState([]);
   const [products, setProducts] = useState([]);
@@ -101,7 +124,7 @@ export default function Home() {
               {heroCms.subtitle || 'Maison Elaré'}
             </span>
             <h1 className="hero-title">
-              {heroCms.title ? heroCms.title : <>Breathe in beauty. <span>Wear Elaré.</span></>}
+              {renderHeroHeadline(heroCms.title)}
             </h1>
             <p className="hero-subtitle">
               {heroCms.body ||

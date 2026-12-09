@@ -29,6 +29,12 @@
   display: block;
 }
 
+.wishlist-actions-row {
+  display: flex;
+  gap: 8px;
+  margin-top: auto;
+}
+
 /* Smooth touch-friendly swiping without blocking vertical scroll */
 .product-carousel-wrap,
 .details-gallery-main,
@@ -132,7 +138,8 @@
     aspect-ratio: 1 / 1;
   }
 
-  .testimonials-grid {
+  .testimonials-grid,
+  .elare-shades-showcase-grid {
     grid-template-columns: 1fr;
   }
 
@@ -501,6 +508,16 @@
     font-size: 0.84rem;
   }
 
+  .wishlist-actions-row {
+    flex-wrap: wrap;
+  }
+
+  .wishlist-actions-row .btn {
+    min-height: 40px;
+    padding: 8px 10px;
+    font-size: 0.84rem;
+  }
+
   .product-carousel-arrow {
     opacity: 0.92;
     width: 34px;
@@ -603,6 +620,53 @@
     align-items: center;
     gap: 8px;
     flex-shrink: 0;
+  }
+
+  /* 6B. Swatch & Texture Preview Mobile Optimization */
+  .elare-swatch-list:not(.elare-swatch-list--compact) {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 4px 2px 8px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .elare-swatch-list:not(.elare-swatch-list--compact) .elare-swatch-btn {
+    width: 52px;
+    height: 34px;
+    flex: 0 0 52px;
+  }
+
+  .elare-swatch-list--compact .elare-swatch-btn {
+    width: 32px;
+    height: 20px;
+  }
+
+  .elare-shades-showcase {
+    margin-top: 38px;
+    padding: 20px 14px;
+    border-radius: var(--radius-lg);
+  }
+
+  .elare-skin-stroke-hotspot {
+    min-width: 110px;
+    min-height: 44px;
+    padding: 4px 8px;
+  }
+
+  .elare-skin-stroke-label {
+    font-size: clamp(0.68rem, 2.8vw, 0.88rem);
+  }
+
+  .elare-swatch-tooltip {
+    display: none;
+  }
+
+  .elare-texture-card {
+    padding: 14px;
+  }
+
+  .elare-texture-stage {
+    aspect-ratio: 4 / 3;
   }
 
   /* 7. Cart, Checkout & Customer Pages Mobile */

@@ -95,6 +95,7 @@ export function validateOrderPayload(req, res, next) {
   const normalizedItems = [];
   for (const item of items) {
     const productId = Number.parseInt(item?.productId, 10);
+    const variantId = Number.parseInt(item?.variantId, 10) || null;
     const quantity = Number.parseInt(item?.quantity, 10);
     const selectedVariant = sanitizeText(item?.selectedVariant || '', 100);
     if (
@@ -108,7 +109,7 @@ export function validateOrderPayload(req, res, next) {
         .status(400)
         .json({ error: 'Invalid product or quantity in cart.' });
     }
-    normalizedItems.push({ productId, quantity, selectedVariant });
+    normalizedItems.push({ productId, variantId, quantity, selectedVariant });
   }
 
   const fullName = sanitizeText(shipping.fullName, 120);

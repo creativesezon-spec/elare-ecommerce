@@ -88,9 +88,9 @@ export default function CartDrawer() {
                     flexShrink: 0,
                   }}
                 />
-                <div style={{ flex: 1 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
                   <Link
-                    to={`/product/${item.slug}`}
+                    to={`/product/${item.slug}${item.variantId ? `?variant=${item.variantId}` : ''}`}
                     onClick={closeDrawer}
                     style={{ fontWeight: 600, fontSize: '0.94rem' }}
                   >
@@ -98,12 +98,22 @@ export default function CartDrawer() {
                   </Link>
                   <div
                     style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
                       fontSize: '0.78rem',
                       color: 'var(--color-muted-text)',
                       marginBlock: '2px 8px',
                     }}
                   >
-                    {item.shadeOrSize}
+                    {item.swatchColor && (
+                      <span
+                        className="elare-swatch-mini-dot"
+                        style={{ backgroundColor: item.swatchColor }}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{item.shadeOrSize}</span>
                   </div>
                   <div
                     style={{

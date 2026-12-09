@@ -1,5 +1,6 @@
 import { getDb } from '../config/db.js';
 import { sanitizeText } from '../middleware/validation.js';
+import { applyActivePromotions, resolveProductVariant } from '../models/productModel.js';
 
 function getFormattedCart(db, userId) {
   const rows = db
@@ -7,34 +8,67 @@ function getFormattedCart(db, userId) {
       SELECT
         ci.id AS cart_item_id,
         ci.product_id,
+        ci.variant_id,
+        ci.variant_sku,
         ci.selected_variant,
         ci.quantity,
         p.slug,
         p.name,
+        p.category_slug,
         p.price,
         p.original_price,
         p.image_url,
         p.shade_or_size,
-        p.stock
+        p.sku AS product_sku,
+        p.stock AS product_stock,
+        pv.variant_name,
+        pv.shade_name,
+        pv.sku AS pv_sku,
+        pv.swatch_color,
+        pv.finish_type,
+        pv.price AS pv_price,
+        pv.stock AS pv_stock,
+        pv.is_active AS pv_active,
+        pv.product_image_url AS pv_image_url
       FROM cart_items ci
       JOIN products p ON p.id = ci.product_id
+      LEFT JOIN product_variants pv ON pv.id = ci.variant_id
       WHERE ci.user_id = ?
       ORDER BY ci.id ASC
     `)
     .all(userId);
 
-  const items = rows.map((r) => ({
-    cartItemId: r.cart_item_id,
-    productId: r.product_id,
-    slug: r.slug,
-    name: r.name,
-    price: Number(r.price),
-    originalPrice: r.original_price ? Number(r.original_price) : null,
-    imageUrl: r.image_url,
-    shadeOrSize: r.selected_variant || r.shade_or_size,
-    stock: r.stock,
-    quantity: r.quantity,
-  }));
+  const items = rows.map((r) => {
+    const baseUnitPrice = r.pv_price !== null && r.pv_price !== undefined ? Number(r.pv_price) : Number(r.price);
+    const [priced] = applyActivePromotions(db, [
+      {
+        id: r.product_id,
+        categorySlug: r.category_slug,
+        price: baseUnitPrice,
+        originalPrice: r.original_price ? Number(r.original_price) : null,
+        discountPercent: 0,
+      },
+    ]);
+
+    return {
+      cartItemId: r.cart_item_id,
+      productId: r.product_id,
+      variantId: r.variant_id || null,
+      variantSku: r.pv_sku || r.variant_sku || r.product_sku || '',
+      slug: r.slug,
+      name: r.name,
+      price: Number(priced.price),
+      originalPrice: priced.originalPrice ? Number(priced.originalPrice) : null,
+      imageUrl: r.pv_image_url || r.image_url,
+      shadeOrSize: r.selected_variant || r.variant_name || r.shade_or_size,
+      shadeName: r.shade_name || r.selected_variant || r.shade_or_size,
+      swatchColor: r.swatch_color || '',
+      finishType: r.finish_type || '',
+      stock: r.variant_id ? Number(r.pv_stock ?? 0) : r.product_stock,
+      variantActive: r.variant_id ? r.pv_active === 1 : true,
+      quantity: r.quantity,
+    };
+  });
 
   const subtotal = Number(
     items.reduce((sum, i) => sum + i.price * i.quantity, 0).toFixed(2)
@@ -52,6 +86,7 @@ export function getCart(req, res) {
 export function addToCart(req, res) {
   const db = getDb();
   const productId = Number.parseInt(req.body?.productId, 10);
+  const variantIdInput = Number.parseInt(req.body?.variantId, 10) || null;
   const quantity = Number.parseInt(req.body?.quantity ?? 1, 10);
   const selectedVariant = sanitizeText(req.body?.selectedVariant || '', 100);
 
@@ -66,16 +101,41 @@ export function addToCart(req, res) {
   }
 
   const product = db
-    .prepare('SELECT id, name, stock, shade_or_size FROM products WHERE id = ?')
+    .prepare('SELECT id, name, sku, stock, shade_or_size, status FROM products WHERE id = ?')
     .get(productId);
-  if (!product) {
+  if (!product || !['active', 'out_of_stock'].includes(product.status)) {
     return res.status(404).json({ error: 'Product not found.' });
   }
-  if (product.stock <= 0) {
-    return res.status(400).json({ error: `${product.name} is currently out of stock.` });
+
+  const hasVariants = db
+    .prepare('SELECT id FROM product_variants WHERE product_id = ? AND is_active = 1 LIMIT 1')
+    .get(productId);
+  let resolvedVariant = resolveProductVariant(db, productId, {
+    variantId: variantIdInput,
+    selectedVariant,
+  });
+
+  if (variantIdInput && !resolvedVariant) {
+    return res.status(400).json({ error: 'Selected shade or variant is unavailable.' });
+  }
+  if (!resolvedVariant && hasVariants && !selectedVariant) {
+    resolvedVariant = db
+      .prepare('SELECT * FROM product_variants WHERE product_id = ? AND is_active = 1 ORDER BY sort_order ASC, id ASC LIMIT 1')
+      .get(productId);
   }
 
-  const variantKey = selectedVariant || product.shade_or_size;
+  const availableStock = resolvedVariant ? Number(resolvedVariant.stock ?? 0) : Number(product.stock ?? 0);
+  const displayLabel = resolvedVariant ? resolvedVariant.variant_name : (selectedVariant || product.shade_or_size);
+  if (availableStock <= 0) {
+    return res.status(400).json({
+      error: `${product.name} (${displayLabel}) is currently out of stock.`,
+    });
+  }
+
+  const variantKey = displayLabel;
+  const variantId = resolvedVariant ? resolvedVariant.id : null;
+  const variantSku = resolvedVariant ? (resolvedVariant.sku || product.sku) : product.sku;
+
   const existing = db
     .prepare(
       'SELECT id, quantity FROM cart_items WHERE user_id = ? AND product_id = ? AND selected_variant = ?'
@@ -83,20 +143,20 @@ export function addToCart(req, res) {
     .get(req.user.id, productId, variantKey);
 
   const targetQty = Math.min(25, (existing?.quantity || 0) + quantity);
-  if (targetQty > product.stock) {
+  if (targetQty > availableStock) {
     return res.status(400).json({
-      error: `Only ${product.stock} unit(s) of ${product.name} available.`,
+      error: `Only ${availableStock} unit(s) of ${product.name} (${displayLabel}) available.`,
     });
   }
 
   if (existing) {
     db.prepare(
-      "UPDATE cart_items SET quantity = ?, updated_at = datetime('now') WHERE id = ?"
-    ).run(targetQty, existing.id);
+      "UPDATE cart_items SET quantity = ?, variant_id = COALESCE(?, variant_id), variant_sku = COALESCE(NULLIF(?, ''), variant_sku), updated_at = datetime('now') WHERE id = ?"
+    ).run(targetQty, variantId, variantSku, existing.id);
   } else {
     db.prepare(
-      'INSERT INTO cart_items (user_id, product_id, selected_variant, quantity) VALUES (?, ?, ?, ?)'
-    ).run(req.user.id, productId, variantKey, targetQty);
+      'INSERT INTO cart_items (user_id, product_id, variant_id, variant_sku, selected_variant, quantity) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(req.user.id, productId, variantId, variantSku || '', variantKey, targetQty);
   }
 
   return res.status(201).json(getFormattedCart(db, req.user.id));
@@ -113,9 +173,10 @@ export function updateCartItem(req, res) {
 
   const existing = db
     .prepare(
-      `SELECT ci.id, ci.product_id, p.stock, p.name
+      `SELECT ci.id, ci.product_id, ci.variant_id, p.stock AS product_stock, p.name, pv.stock AS pv_stock
        FROM cart_items ci
        JOIN products p ON p.id = ci.product_id
+       LEFT JOIN product_variants pv ON pv.id = ci.variant_id
        WHERE ci.id = ? AND ci.user_id = ?`
     )
     .get(itemId, req.user.id);
@@ -132,10 +193,11 @@ export function updateCartItem(req, res) {
     return res.json(getFormattedCart(db, req.user.id));
   }
 
+  const maxStock = existing.variant_id ? Number(existing.pv_stock ?? 0) : existing.product_stock;
   const clamped = Math.min(25, quantity);
-  if (clamped > existing.stock) {
+  if (clamped > maxStock) {
     return res.status(400).json({
-      error: `Only ${existing.stock} unit(s) of ${existing.name} available.`,
+      error: `Only ${maxStock} unit(s) of ${existing.name} available.`,
     });
   }
 
@@ -170,6 +232,7 @@ export function mergeGuestCart(req, res) {
 
   for (const g of guestItems.slice(0, 30)) {
     const productId = Number.parseInt(g?.productId, 10);
+    const variantIdInput = Number.parseInt(g?.variantId, 10) || null;
     const qty = Number.parseInt(g?.quantity, 10);
     if (!Number.isFinite(productId) || !Number.isFinite(qty) || qty <= 0) {
       continue;
@@ -177,10 +240,15 @@ export function mergeGuestCart(req, res) {
     const product = findProduct.get(productId);
     if (!product || product.stock <= 0) continue;
 
-    const variantKey = sanitizeText(
-      g?.shadeOrSize || g?.selectedVariant || product.shade_or_size,
-      100
-    );
+    const rawVariant = sanitizeText(g?.shadeOrSize || g?.selectedVariant || '', 100);
+    const resolvedVar = resolveProductVariant(db, productId, {
+      variantId: variantIdInput,
+      selectedVariant: rawVariant,
+    });
+    const availStock = resolvedVar ? Number(resolvedVar.stock ?? 0) : product.stock;
+    if (availStock <= 0) continue;
+
+    const variantKey = resolvedVar ? resolvedVar.variant_name : (rawVariant || product.shade_or_size);
     const existing = db
       .prepare(
         'SELECT id, quantity FROM cart_items WHERE user_id = ? AND product_id = ? AND selected_variant = ?'
@@ -188,18 +256,18 @@ export function mergeGuestCart(req, res) {
       .get(req.user.id, productId, variantKey);
 
     const nextQty = Math.min(
-      product.stock,
+      availStock,
       25,
       (existing?.quantity || 0) + qty
     );
     if (existing) {
       db.prepare(
-        "UPDATE cart_items SET quantity = ?, updated_at = datetime('now') WHERE id = ?"
-      ).run(nextQty, existing.id);
+        "UPDATE cart_items SET quantity = ?, variant_id = COALESCE(?, variant_id), updated_at = datetime('now') WHERE id = ?"
+      ).run(nextQty, resolvedVar?.id || null, existing.id);
     } else {
       db.prepare(
-        'INSERT INTO cart_items (user_id, product_id, selected_variant, quantity) VALUES (?, ?, ?, ?)'
-      ).run(req.user.id, productId, variantKey, nextQty);
+        'INSERT INTO cart_items (user_id, product_id, variant_id, variant_sku, selected_variant, quantity) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(req.user.id, productId, resolvedVar?.id || null, resolvedVar?.sku || '', variantKey, nextQty);
     }
   }
 

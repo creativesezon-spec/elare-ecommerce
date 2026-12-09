@@ -33,10 +33,15 @@ export function getWishlist(req, res) {
     .prepare(`
       SELECT p.id, p.slug, p.name, p.category_slug, c.name AS category_name,
              p.short_description, p.price, p.original_price, p.discount_percent,
-             p.rating, p.review_count, p.image_url, p.shade_or_size, p.stock
+             p.rating, p.review_count, p.image_url, p.shade_or_size, p.stock,
+             w.variant_id AS saved_variant_id, w.selected_variant AS saved_variant,
+             pv.variant_name AS pv_name, pv.shade_name AS pv_shade, pv.sku AS pv_sku,
+             pv.swatch_color AS pv_swatch, pv.price AS pv_price, pv.stock AS pv_stock,
+             pv.product_image_url AS pv_image_url
       FROM wishlists w
       JOIN products p ON p.id = w.product_id
       JOIN categories c ON c.slug = p.category_slug
+      LEFT JOIN product_variants pv ON pv.id = w.variant_id
       WHERE w.user_id = ?
       ORDER BY w.id DESC
     `)
@@ -49,14 +54,19 @@ export function getWishlist(req, res) {
     categorySlug: r.category_slug,
     categoryName: r.category_name,
     shortDescription: r.short_description,
-    price: r.price,
+    price: r.pv_price !== null && r.pv_price !== undefined ? Number(r.pv_price) : r.price,
     originalPrice: r.original_price,
     discountPercent: r.discount_percent,
     rating: r.rating,
     reviewCount: r.review_count,
-    imageUrl: r.image_url,
-    shadeOrSize: r.shade_or_size,
-    stock: r.stock,
+    imageUrl: r.pv_image_url || r.image_url,
+    shadeOrSize: r.pv_name || r.saved_variant || r.shade_or_size,
+    savedVariantId: r.saved_variant_id || null,
+    savedVariantName: r.pv_name || r.saved_variant || '',
+    savedShadeName: r.pv_shade || '',
+    savedSwatchColor: r.pv_swatch || '',
+    savedVariantSku: r.pv_sku || '',
+    stock: r.saved_variant_id ? Number(r.pv_stock ?? 0) : r.stock,
   }));
 
   return res.json({ items: attachImagesToProducts(db, items) });
@@ -65,29 +75,65 @@ export function getWishlist(req, res) {
 export function toggleWishlist(req, res) {
   const db = getDb();
   const productId = Number.parseInt(req.params.productId, 10);
+  const variantIdInput = Number.parseInt(req.body?.variantId, 10) || null;
+  const selectedVariantInput = sanitizeText(req.body?.selectedVariant || '', 100);
   if (!Number.isFinite(productId) || productId <= 0) {
     return res.status(400).json({ error: 'Invalid product ID.' });
   }
 
   const product = db
-    .prepare('SELECT id FROM products WHERE id = ?')
+    .prepare('SELECT id, shade_or_size FROM products WHERE id = ?')
     .get(productId);
   if (!product) {
     return res.status(404).json({ error: 'Product not found.' });
   }
 
+  let resolvedVariantId = variantIdInput;
+  let resolvedVariantLabel = selectedVariantInput;
+  if (variantIdInput || selectedVariantInput) {
+    const pv = db
+      .prepare(
+        variantIdInput
+          ? 'SELECT id, variant_name FROM product_variants WHERE id = ? AND product_id = ?'
+          : 'SELECT id, variant_name FROM product_variants WHERE product_id = ? AND (LOWER(variant_name) = LOWER(?) OR LOWER(shade_name) = LOWER(?)) LIMIT 1'
+      )
+      .get(...(variantIdInput ? [variantIdInput, productId] : [productId, selectedVariantInput, selectedVariantInput]));
+    if (pv) {
+      resolvedVariantId = pv.id;
+      resolvedVariantLabel = pv.variant_name;
+    }
+  }
+
   const existing = db
-    .prepare('SELECT id FROM wishlists WHERE user_id = ? AND product_id = ?')
+    .prepare('SELECT id, variant_id, selected_variant FROM wishlists WHERE user_id = ? AND product_id = ?')
     .get(req.user.id, productId);
 
   if (existing) {
+    const changingShade =
+      (resolvedVariantId && existing.variant_id !== resolvedVariantId) ||
+      (resolvedVariantLabel && existing.selected_variant !== resolvedVariantLabel);
+    if (changingShade && !req.body?.removeOnly) {
+      db.prepare('UPDATE wishlists SET variant_id = ?, selected_variant = ? WHERE id = ?').run(
+        resolvedVariantId || null,
+        resolvedVariantLabel || product.shade_or_size,
+        existing.id
+      );
+      return res.json({
+        wishlisted: true,
+        message: `Updated wishlist shade to ${resolvedVariantLabel}.`,
+      });
+    }
     db.prepare('DELETE FROM wishlists WHERE id = ?').run(existing.id);
     return res.json({ wishlisted: false, message: 'Removed from your wishlist.' });
   }
 
-  db.prepare('INSERT INTO wishlists (user_id, product_id) VALUES (?, ?)').run(
+  db.prepare(
+    'INSERT INTO wishlists (user_id, product_id, variant_id, selected_variant) VALUES (?, ?, ?, ?)'
+  ).run(
     req.user.id,
-    productId
+    productId,
+    resolvedVariantId || null,
+    resolvedVariantLabel || product.shade_or_size
   );
   return res.status(201).json({ wishlisted: true, message: 'Saved to your wishlist.' });
 }

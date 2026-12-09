@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS products (
   status TEXT NOT NULL DEFAULT 'active',
   image_url TEXT NOT NULL,
   gallery_urls TEXT NOT NULL DEFAULT '[]',
+  swatch_composition_image TEXT NOT NULL DEFAULT '',
   is_featured INTEGER NOT NULL DEFAULT 0,
   is_bestseller INTEGER NOT NULL DEFAULT 0,
   is_new_arrival INTEGER NOT NULL DEFAULT 0,
@@ -103,6 +104,45 @@ CREATE TABLE IF NOT EXISTS product_images (
 
 CREATE INDEX IF NOT EXISTS idx_product_images_prod ON product_images(product_id, sort_order);
 
+CREATE TABLE IF NOT EXISTS product_variants (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  variant_name TEXT NOT NULL,
+  shade_name TEXT NOT NULL,
+  shade_description TEXT NOT NULL DEFAULT '',
+  sku TEXT NOT NULL DEFAULT '',
+  swatch_color TEXT NOT NULL DEFAULT '#B65D78',
+  finish_type TEXT NOT NULL DEFAULT '',
+  price REAL NULL,
+  stock INTEGER NOT NULL DEFAULT 25,
+  low_stock_threshold INTEGER NOT NULL DEFAULT 10,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  product_image_url TEXT NOT NULL DEFAULT '',
+  swatch_image_url TEXT NOT NULL DEFAULT '',
+  texture_image_url TEXT NOT NULL DEFAULT '',
+  application_image_url TEXT NOT NULL DEFAULT '',
+  swatch_pos_x REAL NULL,
+  swatch_pos_y REAL NULL,
+  swatch_angle REAL NOT NULL DEFAULT -42,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_variants_prod ON product_variants(product_id, sort_order);
+
+CREATE TABLE IF NOT EXISTS product_variant_images (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  variant_id INTEGER NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE,
+  image_url TEXT NOT NULL,
+  image_type TEXT NOT NULL DEFAULT 'product_angle',
+  alt_text TEXT NOT NULL DEFAULT '',
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_variant_images_var ON product_variant_images(variant_id, sort_order);
+
 CREATE TABLE IF NOT EXISTS reviews (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
@@ -120,6 +160,8 @@ CREATE TABLE IF NOT EXISTS wishlists (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  variant_id INTEGER NULL REFERENCES product_variants(id) ON DELETE SET NULL,
+  selected_variant TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(user_id, product_id)
 );
@@ -128,6 +170,8 @@ CREATE TABLE IF NOT EXISTS cart_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  variant_id INTEGER NULL REFERENCES product_variants(id) ON DELETE SET NULL,
+  variant_sku TEXT NOT NULL DEFAULT '',
   selected_variant TEXT NOT NULL DEFAULT '',
   quantity INTEGER NOT NULL CHECK(quantity > 0),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -215,9 +259,12 @@ CREATE TABLE IF NOT EXISTS order_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
   product_id INTEGER NOT NULL REFERENCES products(id),
+  variant_id INTEGER NULL REFERENCES product_variants(id) ON DELETE SET NULL,
+  variant_sku TEXT NOT NULL DEFAULT '',
   product_name TEXT NOT NULL,
   product_image TEXT NOT NULL,
   selected_variant TEXT NOT NULL DEFAULT '',
+  shade_name TEXT NOT NULL DEFAULT '',
   unit_price REAL NOT NULL,
   quantity INTEGER NOT NULL CHECK(quantity > 0)
 );
@@ -246,6 +293,7 @@ CREATE TABLE IF NOT EXISTS contact_messages (
 CREATE TABLE IF NOT EXISTS stock_movements (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  variant_id INTEGER NULL REFERENCES product_variants(id) ON DELETE SET NULL,
   movement_type TEXT NOT NULL,
   previous_stock INTEGER NOT NULL,
   quantity_delta INTEGER NOT NULL,

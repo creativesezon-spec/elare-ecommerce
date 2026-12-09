@@ -3,6 +3,7 @@ import { getDb } from '../config/db.js';
 import { ADMIN_ROLES, ROLE_LABELS } from '../config/roles.js';
 import { recordAuditLog } from '../models/auditModel.js';
 import { createNotification } from '../models/userModel.js';
+import { syncProductAggregateStock } from '../models/productModel.js';
 import {
   hashPassword,
   normalizeEmail,
@@ -162,12 +163,16 @@ export function updateAdminOrderStatus(req, res) {
       WHERE id = ?
     `).run(finalStatus, finalStatus, finalTracking, req.adminUser.id, existing.id);
 
-    // If cancelled by admin, restore stock safely once
+    // If cancelled by admin, restore stock safely once (variant-aware)
     if (finalStatus === 'Cancelled' && currentStatus !== 'Cancelled') {
       const items = db
-        .prepare('SELECT product_id, quantity FROM order_items WHERE order_id = ?')
+        .prepare('SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = ?')
         .all(existing.id);
       const getStock = db.prepare('SELECT stock FROM products WHERE id = ?');
+      const getVarStock = db.prepare('SELECT stock FROM product_variants WHERE id = ?');
+      const restoreVarStock = db.prepare(
+        "UPDATE product_variants SET stock = stock + ?, updated_at = datetime('now') WHERE id = ?"
+      );
       const restoreStock = db.prepare(`
         UPDATE products
         SET stock = stock + ?,
@@ -176,20 +181,28 @@ export function updateAdminOrderStatus(req, res) {
         WHERE id = ?
       `);
       const hasRestore = db.prepare(
-        "SELECT id FROM stock_movements WHERE order_id = ? AND product_id = ? AND movement_type = 'cancellation_restore'"
+        "SELECT id FROM stock_movements WHERE order_id = ? AND product_id = ? AND COALESCE(variant_id, 0) = ? AND movement_type = 'cancellation_restore'"
       );
       const insMov = db.prepare(`
         INSERT INTO stock_movements (
-          product_id, movement_type, previous_stock, quantity_delta, new_stock,
+          product_id, variant_id, movement_type, previous_stock, quantity_delta, new_stock,
           reason, reference_number, notes, admin_id, admin_name, order_id
-        ) VALUES (?, 'cancellation_restore', ?, ?, ?, 'Admin Order Cancellation', ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, 'cancellation_restore', ?, ?, ?, 'Admin Order Cancellation', ?, ?, ?, ?, ?)
       `);
       for (const item of items) {
-        if (hasRestore.get(existing.id, item.product_id)) continue;
-        const before = getStock.get(item.product_id)?.stock ?? 0;
-        restoreStock.run(item.quantity, item.quantity, item.product_id);
+        if (hasRestore.get(existing.id, item.product_id, item.variant_id || 0)) continue;
+        let before = 0;
+        if (item.variant_id) {
+          before = getVarStock.get(item.variant_id)?.stock ?? 0;
+          restoreVarStock.run(item.quantity, item.variant_id);
+          syncProductAggregateStock(db, item.product_id);
+        } else {
+          before = getStock.get(item.product_id)?.stock ?? 0;
+          restoreStock.run(item.quantity, item.quantity, item.product_id);
+        }
         insMov.run(
           item.product_id,
+          item.variant_id || null,
           before,
           item.quantity,
           before + item.quantity,

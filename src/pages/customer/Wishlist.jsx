@@ -26,15 +26,27 @@ export default function Wishlist() {
   }, []);
 
   const handleRemove = async (productId) => {
-    await toggleWishlist(productId);
+    await toggleWishlist(productId, { removeOnly: true });
     setItems((prev) => prev.filter((item) => item.id !== productId));
     showToast('Removed from your wishlist.', 'info');
   };
 
   const handleMoveToCart = async (item) => {
     try {
-      await addItem(item, 1);
-      await toggleWishlist(item.id);
+      const savedVariantObj = item.savedVariantId
+        ? {
+            id: item.savedVariantId,
+            variantName: item.savedVariantName || item.shadeOrSize,
+            shadeName: item.savedShadeName || item.savedVariantName,
+            swatchColor: item.savedSwatchColor || '',
+            sku: item.savedVariantSku || '',
+            price: item.price,
+            productImageUrl: item.imageUrl,
+            stock: item.stock,
+          }
+        : null;
+      await addItem(item, 1, savedVariantObj);
+      await toggleWishlist(item.id, { removeOnly: true });
       setItems((prev) => prev.filter((i) => i.id !== item.id));
       showToast(`${item.name} moved to your beauty bag.`, 'success');
       openDrawer();
@@ -47,10 +59,10 @@ export default function Wishlist() {
     <section className="section section-blush">
       <div className="container">
         <BackButton fallbackTo="/shop" fallbackLabel="Back to Shop" />
-        <span className="section-eyebrow">Saved Favorites</span>
-        <h1 className="section-title" style={{ marginBottom: 28 }}>
-          My Wishlist
-        </h1>
+        <div style={{ marginBottom: 28 }}>
+          <span className="section-eyebrow">Saved Favorites</span>
+          <h1 className="section-title">My Wishlist</h1>
+        </div>
 
         {loading ? (
           <div className="product-grid">
@@ -84,14 +96,18 @@ export default function Wishlist() {
           </div>
         ) : (
           <div className="product-grid">
-            {items.map((item) => (
+            {items.map((item) => {
+              const detailLink = `/product/${item.slug}${
+                item.savedVariantId ? `?variant=${item.savedVariantId}` : ''
+              }`;
+              return (
               <article key={item.id} className="product-card">
                 <div className="product-media">
                   <ProductImageCarousel
                     images={item.images}
                     fallbackUrl={item.imageUrl}
                     productName={item.name}
-                    to={`/product/${item.slug}`}
+                    to={detailLink}
                   />
                 </div>
                 <div className="product-body">
@@ -100,17 +116,29 @@ export default function Wishlist() {
                   </span>
                   <h2 className="product-title">
                     <Link
-                      to={`/product/${item.slug}`}
+                      to={detailLink}
                       state={{ from: '/wishlist', backLabel: 'Back to Wishlist' }}
                     >
                       {item.name}
                     </Link>
                   </h2>
+                  {item.savedVariantName && (
+                    <div className="elare-swatch-compact-label" style={{ marginBottom: 4 }}>
+                      {item.savedSwatchColor && (
+                        <span
+                          className="elare-swatch-mini-dot"
+                          style={{ backgroundColor: item.savedSwatchColor }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>Shade: {item.savedShadeName || item.savedVariantName}</span>
+                    </div>
+                  )}
                   <p className="product-desc">{item.shortDescription}</p>
                   <div className="product-price" style={{ marginBottom: 14 }}>
                     {formatCurrency(item.price)}
                   </div>
-                  <div style={{ display: 'flex', gap: 8, marginTop: 'auto' }}>
+                  <div className="wishlist-actions-row">
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
@@ -131,7 +159,8 @@ export default function Wishlist() {
                   </div>
                 </div>
               </article>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

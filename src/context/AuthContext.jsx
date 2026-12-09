@@ -99,8 +99,8 @@ export function AuthProvider({ children }) {
     setUnreadNotifications(0);
   };
 
-  const toggleWishlist = async (productId) => {
-    const res = await productService.toggleWishlist(productId);
+  const toggleWishlist = async (productId, variantInfo = {}) => {
+    const res = await productService.toggleWishlist(productId, variantInfo);
     setWishlistIds((prev) =>
       res.wishlisted
         ? [...new Set([...prev, productId])]
