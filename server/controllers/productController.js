@@ -1,4 +1,4 @@
-import { getDb } from '../config/db.js';
+import { getPool, queryAll } from '../config/db.js';
 import {
   addProductReview,
   findProductBySlugOrId,
@@ -7,16 +7,22 @@ import {
   recordRecentlyViewed,
 } from '../models/productModel.js';
 import { sanitizeText } from '../middleware/validation.js';
+import { toIsoStringOrNull } from '../services/securityService.js';
+import { parseMoneyNumber } from '../utils/money.js';
 
-export function getCategories(req, res) {
-  const db = getDb();
-  const categories = listCategories(db);
+export async function getCategories(req, res) {
+  const pool = getPool();
+  const categories = await listCategories(pool);
   return res.json({ categories });
 }
 
-export function getPublicSiteConfig(req, res) {
-  const db = getDb();
-  const cmsRows = db.prepare('SELECT * FROM cms_content WHERE is_active = 1').all();
+export async function getPublicSiteConfig(req, res) {
+  const pool = getPool();
+  const cmsRows = await queryAll(
+    'SELECT * FROM cms_content WHERE is_active = TRUE',
+    [],
+    pool
+  );
   const cms = {};
   for (const r of cmsRows) {
     try {
@@ -28,45 +34,59 @@ export function getPublicSiteConfig(req, res) {
         payload: JSON.parse(r.payload_json || '{}'),
       };
     } catch {
-      cms[r.section_key] = { title: r.title, subtitle: r.subtitle, body: r.body, imageUrl: r.image_url, payload: {} };
+      cms[r.section_key] = {
+        title: r.title,
+        subtitle: r.subtitle,
+        body: r.body,
+        imageUrl: r.image_url,
+        payload: {},
+      };
     }
   }
 
-  const collections = db
-    .prepare('SELECT id, slug, title, description, image_url FROM collections WHERE is_active = 1 ORDER BY display_order ASC, id ASC')
-    .all()
-    .map((c) => ({
-      id: c.id,
-      slug: c.slug,
-      title: c.title,
-      description: c.description,
-      imageUrl: c.image_url,
-    }));
+  const collections = (
+    await queryAll(
+      'SELECT id, slug, title, description, image_url FROM collections WHERE is_active = TRUE ORDER BY display_order ASC, id ASC',
+      [],
+      pool
+    )
+  ).map((c) => ({
+    id: c.id,
+    slug: c.slug,
+    title: c.title,
+    description: c.description,
+    imageUrl: c.image_url,
+  }));
 
-  const promotions = db
-    .prepare(`
-      SELECT id, name, description, discount_type, discount_value, scope_type, product_id, category_slug, starts_at, ends_at
-      FROM promotions
-      WHERE is_active = 1
-        AND datetime(starts_at) <= datetime('now')
-        AND datetime(ends_at) >= datetime('now')
-      ORDER BY id DESC
-    `)
-    .all()
-    .map((p) => ({
-      id: p.id,
-      name: p.name,
-      description: p.description,
-      discountType: p.discount_type,
-      discountValue: p.discount_value,
-      scopeType: p.scope_type,
-      productId: p.product_id,
-      categorySlug: p.category_slug,
-      startsAt: p.starts_at,
-      endsAt: p.ends_at,
-    }));
+  const promotions = (
+    await queryAll(
+      `SELECT id, name, description, discount_type, discount_value, scope_type, product_id, category_slug, starts_at, ends_at
+       FROM promotions
+       WHERE is_active = TRUE
+         AND starts_at <= NOW()
+         AND ends_at >= NOW()
+       ORDER BY id DESC`,
+      [],
+      pool
+    )
+  ).map((p) => ({
+    id: p.id,
+    name: p.name,
+    description: p.description,
+    discountType: p.discount_type,
+    discountValue: parseMoneyNumber(p.discount_value),
+    scopeType: p.scope_type,
+    productId: p.product_id,
+    categorySlug: p.category_slug,
+    startsAt: toIsoStringOrNull(p.starts_at),
+    endsAt: toIsoStringOrNull(p.ends_at),
+  }));
 
-  const settingsRows = db.prepare("SELECT setting_key, setting_json FROM system_settings WHERE setting_key IN ('store', 'currency', 'website', 'orders')").all();
+  const settingsRows = await queryAll(
+    "SELECT setting_key, setting_json FROM system_settings WHERE setting_key IN ('store', 'currency', 'website', 'orders')",
+    [],
+    pool
+  );
   const settings = {};
   for (const s of settingsRows) {
     try {
@@ -79,8 +99,8 @@ export function getPublicSiteConfig(req, res) {
   return res.json({ cms, collections, promotions, settings });
 }
 
-export function getProducts(req, res) {
-  const db = getDb();
+export async function getProducts(req, res) {
+  const pool = getPool();
   const {
     category,
     search,
@@ -93,7 +113,7 @@ export function getProducts(req, res) {
     sort,
   } = req.query;
 
-  const products = listProducts(db, {
+  const products = await listProducts(pool, {
     category: category ? String(category) : undefined,
     search: search ? String(search) : undefined,
     featured: featured === 'true' || featured === '1',
@@ -108,28 +128,28 @@ export function getProducts(req, res) {
   return res.json({ products });
 }
 
-export function getProductBySlug(req, res) {
-  const db = getDb();
-  const product = findProductBySlugOrId(db, req.params.slug);
+export async function getProductBySlug(req, res) {
+  const pool = getPool();
+  const product = await findProductBySlugOrId(pool, req.params.slug);
   if (!product) {
     return res.status(404).json({ error: 'Product not found.' });
   }
   return res.json({ product });
 }
 
-export function trackProductView(req, res) {
-  const db = getDb();
-  const product = findProductBySlugOrId(db, req.params.slug);
+export async function trackProductView(req, res) {
+  const pool = getPool();
+  const product = await findProductBySlugOrId(pool, req.params.slug);
   if (!product) {
     return res.status(404).json({ error: 'Product not found.' });
   }
-  recordRecentlyViewed(db, req.user.id, product.id);
+  await recordRecentlyViewed(pool, req.user.id, product.id);
   return res.json({ recorded: true });
 }
 
-export function postProductReview(req, res) {
-  const db = getDb();
-  const product = findProductBySlugOrId(db, req.params.slug);
+export async function postProductReview(req, res) {
+  const pool = getPool();
+  const product = await findProductBySlugOrId(pool, req.params.slug);
   if (!product) {
     return res.status(404).json({ error: 'Product not found.' });
   }
@@ -149,7 +169,7 @@ export function postProductReview(req, res) {
       .json({ error: 'Please include a review title and comment.' });
   }
 
-  addProductReview(db, {
+  await addProductReview(pool, {
     productId: product.id,
     userId: req.user.id,
     authorName: req.user.fullName,
@@ -158,7 +178,7 @@ export function postProductReview(req, res) {
     comment,
   });
 
-  const updated = findProductBySlugOrId(db, product.id);
+  const updated = await findProductBySlugOrId(pool, product.id);
   return res.status(201).json({
     message: 'Thank you for sharing your Elaré review.',
     product: updated,

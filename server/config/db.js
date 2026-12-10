@@ -1,16 +1,106 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import pg from 'pg';
 import { env } from './env.js';
 
-let dbInstance = null;
+const { Pool } = pg;
 
-function ensureColumn(db, tableName, columnName, columnDef) {
-  const cols = db.prepare(`PRAGMA table_info(${tableName})`).all();
-  const exists = cols.some((c) => c.name === columnName);
-  if (!exists) {
-    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDef}`);
+const MIGRATION_ADVISORY_LOCK_KEY = 74820190;
+
+let poolInstance = null;
+
+function isPgPool(executor) {
+  return Boolean(executor && typeof executor.connect === 'function');
+}
+
+function resolveExecutor(executor) {
+  return executor || getPool();
+}
+
+export function getPool(customDatabaseUrl) {
+  if (poolInstance && !customDatabaseUrl) {
+    return poolInstance;
   }
+
+  const connectionString = String(customDatabaseUrl || env.databaseUrl || '').trim();
+  if (!connectionString) {
+    throw new Error(
+      'PostgreSQL DATABASE_URL is not configured. Set DATABASE_URL in your environment.'
+    );
+  }
+
+  const pool = new Pool({
+    connectionString,
+    max: env.pgPoolMax,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 5_000,
+    ssl: env.pgSsl,
+  });
+
+  pool.on('error', (err) => {
+    console.error('[Elaré PostgreSQL Pool Error]', err);
+  });
+
+  if (!customDatabaseUrl) {
+    poolInstance = pool;
+  }
+  return pool;
+}
+
+export async function query(sql, params = [], executor = null) {
+  const target = resolveExecutor(executor);
+  return target.query(sql, params);
+}
+
+export async function queryOne(sql, params = [], executor = null) {
+  const result = await query(sql, params, executor);
+  return result.rows[0] ?? null;
+}
+
+export async function queryAll(sql, params = [], executor = null) {
+  const result = await query(sql, params, executor);
+  return result.rows;
+}
+
+/**
+ * Executes `fn(client)` inside a single PostgreSQL transaction using one checked-out PoolClient.
+ * If `existingClient` is already a PoolClient inside an outer transaction, reuses it safely.
+ */
+export async function withTransaction(
+  fn,
+  { isolationLevel = null, executor = null } = {}
+) {
+  const target = resolveExecutor(executor);
+  if (!isPgPool(target)) {
+    return fn(target);
+  }
+
+  const client = await target.connect();
+  try {
+    const beginSql = isolationLevel
+      ? `BEGIN ISOLATION LEVEL ${isolationLevel}`
+      : 'BEGIN';
+    await client.query(beginSql);
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function checkDbHealth(executor = null) {
+  const row = await queryOne('SELECT 1 AS ok', [], executor);
+  return Boolean(row && row.ok === 1);
+}
+
+async function ensureColumn(client, tableName, columnName, columnDef) {
+  await client.query(
+    `ALTER TABLE "${tableName}" ADD COLUMN IF NOT EXISTS "${columnName}" ${columnDef}`
+  );
 }
 
 const PHP_PRODUCT_PRICES = {
@@ -94,363 +184,6 @@ const PRODUCT_ANGLES_MAP = {
   ],
 };
 
-function runIdempotentMigrations(db) {
-  ensureColumn(db, 'users', 'phone', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'users', 'notify_orders', 'INTEGER NOT NULL DEFAULT 1');
-  ensureColumn(db, 'users', 'notify_promos', 'INTEGER NOT NULL DEFAULT 1');
-  ensureColumn(db, 'users', 'account_status', "TEXT NOT NULL DEFAULT 'active'");
-  ensureColumn(db, 'users', 'last_login_at', 'TEXT NULL');
-
-  ensureColumn(db, 'sessions', 'session_scope', "TEXT NOT NULL DEFAULT 'customer'");
-  ensureColumn(db, 'categories', 'is_active', 'INTEGER NOT NULL DEFAULT 1');
-
-  ensureColumn(db, 'products', 'sku', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'products', 'brand', "TEXT NOT NULL DEFAULT 'Elaré'");
-  ensureColumn(db, 'products', 'product_type', "TEXT NOT NULL DEFAULT 'Cosmetics'");
-  ensureColumn(db, 'products', 'variations_json', "TEXT NOT NULL DEFAULT '[]'");
-  ensureColumn(db, 'products', 'cost_price', 'REAL NOT NULL DEFAULT 0');
-  ensureColumn(db, 'products', 'reserved_stock', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'products', 'low_stock_threshold', 'INTEGER NOT NULL DEFAULT 10');
-  ensureColumn(db, 'products', 'status', "TEXT NOT NULL DEFAULT 'active'");
-  ensureColumn(db, 'products', 'updated_at', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'products', 'swatch_composition_image', "TEXT NOT NULL DEFAULT ''");
-
-  ensureColumn(db, 'product_variants', 'swatch_pos_x', 'REAL NULL');
-  ensureColumn(db, 'product_variants', 'swatch_pos_y', 'REAL NULL');
-  ensureColumn(db, 'product_variants', 'swatch_angle', 'REAL NOT NULL DEFAULT -42');
-
-  ensureColumn(db, 'reviews', 'moderation_status', "TEXT NOT NULL DEFAULT 'approved'");
-
-  ensureColumn(db, 'orders', 'fulfillment_status', "TEXT NOT NULL DEFAULT 'Confirmed'");
-  ensureColumn(db, 'orders', 'payment_status', "TEXT NOT NULL DEFAULT 'Pending Payment'");
-  ensureColumn(db, 'orders', 'delivery_method', "TEXT NOT NULL DEFAULT 'standard'");
-  ensureColumn(db, 'orders', 'payment_method', "TEXT NOT NULL DEFAULT 'cod'");
-  ensureColumn(db, 'orders', 'tracking_reference', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'orders', 'estimated_delivery', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'orders', 'discount_amount', 'REAL NOT NULL DEFAULT 0');
-  ensureColumn(db, 'orders', 'contact_phone', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'orders', 'shipping_barangay', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'orders', 'shipping_province', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'orders', 'transaction_ref', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'orders', 'payment_verified', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'orders', 'paid_at', 'TEXT NULL');
-  ensureColumn(db, 'orders', 'updated_by_admin_id', 'INTEGER NULL');
-  ensureColumn(db, 'orders', 'updated_at', "TEXT NOT NULL DEFAULT ''");
-
-  ensureColumn(db, 'order_items', 'selected_variant', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'order_items', 'variant_id', 'INTEGER NULL');
-  ensureColumn(db, 'order_items', 'variant_sku', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'order_items', 'shade_name', "TEXT NOT NULL DEFAULT ''");
-
-  ensureColumn(db, 'cart_items', 'variant_id', 'INTEGER NULL');
-  ensureColumn(db, 'cart_items', 'variant_sku', "TEXT NOT NULL DEFAULT ''");
-
-  ensureColumn(db, 'wishlists', 'variant_id', 'INTEGER NULL');
-  ensureColumn(db, 'wishlists', 'selected_variant', "TEXT NOT NULL DEFAULT ''");
-
-  ensureColumn(db, 'stock_movements', 'variant_id', 'INTEGER NULL');
-
-  ensureColumn(db, 'contact_messages', 'category', "TEXT NOT NULL DEFAULT 'General Inquiry'");
-  ensureColumn(db, 'contact_messages', 'ticket_number', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'contact_messages', 'status', "TEXT NOT NULL DEFAULT 'New'");
-  ensureColumn(db, 'contact_messages', 'assigned_admin_id', 'INTEGER NULL');
-  ensureColumn(db, 'contact_messages', 'admin_reply', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'contact_messages', 'responded_at', 'TEXT NULL');
-
-  // Ensure Makeup Accessories naming matches catalog
-  db.prepare(
-    "UPDATE categories SET name = 'Makeup Accessories' WHERE slug = 'accessories' AND name = 'Accessories'"
-  ).run();
-
-  // Upgrade any USD-denominated product prices (< ₱149) to official PHP catalog pricing (₱149–₱499)
-  // Historical completed order records are intentionally left untouched.
-  const priceCheckRows = db
-    .prepare('SELECT id, slug, price FROM products WHERE price < 149')
-    .all();
-  if (priceCheckRows.length > 0) {
-    const updatePhpPrice = db.prepare(
-      'UPDATE products SET price = ?, original_price = ?, discount_percent = ? WHERE id = ?'
-    );
-    for (const row of priceCheckRows) {
-      const cfg = PHP_PRODUCT_PRICES[row.slug];
-      if (cfg) {
-        updatePhpPrice.run(cfg.price, cfg.original, cfg.discount, row.id);
-      }
-    }
-  }
-
-  // Sync multi-angle product_images idempotently for all catalog products
-  const allProducts = db.prepare('SELECT id, slug, image_url FROM products').all();
-  const clearImg = db.prepare('DELETE FROM product_images WHERE product_id = ?');
-  const insertImg = db.prepare(`
-    INSERT INTO product_images (product_id, image_url, view_label, sort_order)
-    VALUES (?, ?, ?, ?)
-  `);
-  const updateGalleryJson = db.prepare(
-    'UPDATE products SET gallery_urls = ? WHERE id = ?'
-  );
-
-  for (const prod of allProducts) {
-    const entries = PRODUCT_ANGLES_MAP[prod.slug] || [
-      { url: prod.image_url, label: 'Front View' },
-    ];
-    const existing = db
-      .prepare(
-        'SELECT image_url, view_label FROM product_images WHERE product_id = ? ORDER BY sort_order ASC'
-      )
-      .all(prod.id);
-
-    const needsSync =
-      existing.length !== entries.length ||
-      existing.some(
-        (row, idx) =>
-          row.image_url !== entries[idx].url ||
-          row.view_label !== entries[idx].label
-      );
-
-    if (needsSync) {
-      clearImg.run(prod.id);
-      entries.forEach((entry, idx) => {
-        insertImg.run(prod.id, entry.url, entry.label, idx);
-      });
-      updateGalleryJson.run(
-        JSON.stringify(entries.map((entry) => entry.url)),
-        prod.id
-      );
-    }
-  }
-
-  // Backfill product SKU, cost price (~55% of retail), and initial movement log
-  const prodMetaRows = db
-    .prepare('SELECT id, slug, category_slug, price, sku, cost_price, stock, image_url, shade_or_size FROM products ORDER BY id ASC')
-    .all();
-  const updateProdMeta = db.prepare(
-    "UPDATE products SET sku = ?, cost_price = ?, product_type = ?, variations_json = ?, updated_at = COALESCE(NULLIF(updated_at, ''), datetime('now')) WHERE id = ?"
-  );
-  for (const p of prodMetaRows) {
-    if (!p.sku || Number(p.cost_price) <= 0) {
-      const sku = `ELR-${String(p.category_slug || 'COS').slice(0, 3).toUpperCase()}-${String(p.id).padStart(3, '0')}`;
-      const costPrice = Math.round(Number(p.price || 199) * 0.52);
-      const pType = p.category_slug === 'skincare' ? 'Skincare Treatment' : p.category_slug === 'accessories' ? 'Beauty Tool' : 'Color Cosmetics';
-      const varsJson = JSON.stringify([p.shade_or_size]);
-      updateProdMeta.run(sku, costPrice, pType, varsJson, p.id);
-    }
-  }
-
-  // Seed stock_movements baseline if table is empty so Inventory History starts cleanly
-  const movCount = db.prepare('SELECT COUNT(*) AS count FROM stock_movements').get().count;
-  if (movCount === 0 && prodMetaRows.length > 0) {
-    const insMov = db.prepare(`
-      INSERT INTO stock_movements (product_id, movement_type, previous_stock, quantity_delta, new_stock, reason, supplier, reference_number, notes, admin_name)
-      VALUES (?, 'initial_seed', 0, ?, ?, 'Initial Atelier Stock Intake', 'Elaré Maison Lab', ?, 'Opening catalog stock balance', 'System')
-    `);
-    for (const p of prodMetaRows) {
-      insMov.run(p.id, p.stock, p.stock, `INIT-${String(p.id).padStart(4, '0')}`);
-    }
-  }
-
-  // Backfill ticket numbers for existing support inquiries
-  const blankTickets = db.prepare("SELECT id FROM contact_messages WHERE ticket_number = ''").all();
-  if (blankTickets.length > 0) {
-    const updTicket = db.prepare('UPDATE contact_messages SET ticket_number = ? WHERE id = ?');
-    for (const t of blankTickets) {
-      updTicket.run(`TKT-${String(t.id).padStart(5, '0')}`, t.id);
-    }
-  }
-
-  // Seed default collections if empty
-  const colCount = db.prepare('SELECT COUNT(*) AS count FROM collections').get().count;
-  if (colCount === 0) {
-    const insCol = db.prepare(
-      'INSERT INTO collections (slug, title, description, image_url, display_order, is_active) VALUES (?, ?, ?, ?, ?, 1)'
-    );
-    const defaultCollections = [
-      ['rose-collection', 'The Elaré Rose Collection', 'A refined selection of beauty essentials inspired by soft tones and timeless elegance.', '/images/banners/hero-cosmetics.png', 1],
-      ['everyday-elegance', 'Everyday Elegance', 'Beauty essentials suitable for everyday makeup routines.', '/images/products/petal-veil-blush.png', 2],
-      ['skincare-ritual', 'The Skincare Ritual', 'A collection of skincare products for daily self-care.', '/images/products/rose-quartz-serum.png', 3],
-      ['beauty-edit', 'The Beauty Edit', 'A curated collection of selected makeup and beauty products.', '/images/banners/promo-collection.png', 4],
-    ];
-    for (const c of defaultCollections) {
-      insCol.run(...c);
-    }
-  }
-
-  // Seed default CMS content sections if empty
-  const cmsCount = db.prepare('SELECT COUNT(*) AS count FROM cms_content').get().count;
-  if (cmsCount === 0) {
-    const insCms = db.prepare(
-      'INSERT INTO cms_content (section_key, title, subtitle, body, image_url, payload_json, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)'
-    );
-    insCms.run(
-      'hero',
-      'Breathe in beauty. Wear Elaré.',
-      'Maison Elaré',
-      'Thoughtfully crafted skincare, luminous complexion essentials, and velvet rose color designed to celebrate effortless poise in every touch.',
-      '/images/banners/hero-cosmetics.png',
-      JSON.stringify({ ctaPrimary: 'Shop Now', ctaSecondary: 'Our Philosophy', welcomeCustomerTitle: 'Welcome back', welcomeCustomerSubtitle: 'Your beauty journey continues with Elaré. Discover something beautiful today.' })
-    );
-    insCms.run(
-      'signature_atelier',
-      'Signature Atelier',
-      'Curated Icons',
-      'Refined formulas presented on blush silk and sculpted stone.',
-      '/images/products/velvet-silk-foundation.png',
-      JSON.stringify({
-        slides: [
-          {
-            id: 'foundation-pump',
-            label: 'Skincare Pump Bottle',
-            productName: 'Velvet Silk Luminous Foundation',
-            description: 'Velvet skincare & soft-focus pigments',
-            imageUrl: '/images/products/velvet-silk-foundation.png',
-            alternateUrl: '/images/products/velvet-silk-foundation-three-quarter.webp',
-            imageAlt: 'Elaré Velvet Silk Luminous Foundation skincare pump bottle',
-            slug: 'velvet-silk-luminous-foundation',
-          },
-          {
-            id: 'glow-serum',
-            label: 'Dropper Serum Bottle',
-            productName: 'Rose Quartz Cellular Glow Serum',
-            description: 'Luminous botanical drops for dewy, cushioned radiance',
-            imageUrl: '/images/products/rose-quartz-serum.png',
-            alternateUrl: '/images/products/rose-quartz-serum-closeup.webp',
-            imageAlt: 'Elaré Rose Quartz Cellular Glow Serum dropper bottle',
-            slug: 'rose-quartz-cellular-glow-serum',
-          },
-          {
-            id: 'velvet-lipstick',
-            label: 'Cosmetic Lipstick',
-            productName: 'Velvet Rose Satin Lipstick',
-            description: 'Petal-soft dusty rose pigment with cashmere comfort',
-            imageUrl: '/images/products/velvet-rose-lipstick.png',
-            alternateUrl: '/images/products/velvet-rose-lipstick-three-quarter.webp',
-            imageAlt: 'Elaré Velvet Rose Satin Lipstick tube',
-            slug: 'velvet-rose-satin-lipstick',
-          },
-        ],
-      })
-    );
-    insCms.run(
-      'philosophy',
-      'Our Philosophy',
-      'Maison Elaré',
-      'At Elaré, we believe that beauty is more than appearance. It is an expression of confidence, individuality, and self-love. Our philosophy is rooted in the idea that every person deserves to feel beautiful, comfortable, and confident in their own skin.',
-      '/images/banners/promo-collection.png',
-      JSON.stringify({
-        secondaryBody: 'We believe that beauty should feel effortless and empowering. That is why Elaré celebrates the little moments of self-care, the confidence of a favorite makeup look, and the elegance found in everyday routines.',
-        pillars: [
-          { number: '01', title: 'Beauty in Individuality', description: 'We celebrate every expression of beauty—encouraging you to embrace your natural features, personal preferences, and unique style with quiet confidence.' },
-          { number: '02', title: 'Elegance in Simplicity', description: 'True elegance lives in thoughtful details, timeless aesthetics, and effortless formulas designed to elevate your daily routine without complication.' },
-          { number: '03', title: 'Confidence in Every Touch', description: 'Small beauty rituals and serene self-care moments nurture comfort, poise, and authentic self-expression from morning preparation to evening grace.' },
-        ],
-      })
-    );
-    insCms.run(
-      'contact_info',
-      'Get in Touch',
-      'Elaré Concierge',
-      'Questions about shade matching, skincare layering, or an order? Our beauty specialists are delighted to assist.',
-      '',
-      JSON.stringify({
-        email: 'pamela@elarebeauty.com',
-        supportEmail: 'concierge@elarebeauty.com',
-        hours: 'Mon – Fri, 9:00 AM – 6:00 PM PHT',
-        address: 'Cabuyao City, Laguna, Philippines',
-      })
-    );
-  }
-
-  // Seed default system_settings if empty
-  const settingsCount = db.prepare('SELECT COUNT(*) AS count FROM system_settings').get().count;
-  if (settingsCount === 0) {
-    const insSet = db.prepare('INSERT INTO system_settings (setting_key, setting_json) VALUES (?, ?)');
-    insSet.run('store', JSON.stringify({
-      storeName: 'Elaré',
-      tagline: 'Breathe in beauty. Wear Elaré.',
-      logoUrl: '/images/logo/elare-logo.svg',
-      contactEmail: 'pamela@elarebeauty.com',
-      supportEmail: 'concierge@elarebeauty.com',
-      storeAddress: 'Cabuyao City, Laguna, Philippines',
-    }));
-    insSet.run('currency', JSON.stringify({
-      code: 'PHP',
-      symbol: '₱',
-      locale: 'en-PH',
-      minProductPrice: 149,
-      maxProductPrice: 499,
-    }));
-    insSet.run('inventory', JSON.stringify({
-      defaultLowStockThreshold: 10,
-      reservationPolicy: 'deduct_on_order_restore_on_cancel',
-      lowStockAlertsEnabled: true,
-    }));
-    insSet.run('orders', JSON.stringify({
-      standardShippingFee: 45,
-      expressShippingFee: 95,
-      taxRatePercent: 8,
-      allowCustomerCancelStatuses: ['Pending', 'Confirmed'],
-    }));
-    insSet.run('website', JSON.stringify({
-      showTestimonials: true,
-      showNewsletter: true,
-      showSignatureAtelier: true,
-      footerAbout: 'Thoughtfully crafted skincare, luminous pigments, and everyday beauty rituals designed to celebrate your individuality.',
-    }));
-  }
-
-  // Register existing static product & banner media entries cleanly if media_library is empty
-  const mediaCount = db.prepare('SELECT COUNT(*) AS count FROM media_library').get().count;
-  if (mediaCount === 0) {
-    const insMedia = db.prepare(
-      'INSERT OR IGNORE INTO media_library (filename, original_name, url, mime_type, size_bytes, folder, alt_text) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    );
-    const seedDirs = [
-      { sub: 'banners', folder: 'banners' },
-      { sub: 'products', folder: 'products' },
-      { sub: 'logo', folder: 'brand' },
-    ];
-    for (const d of seedDirs) {
-      const fullDir = path.join(env.rootDir, 'public', 'images', d.sub);
-      if (fs.existsSync(fullDir)) {
-        for (const fn of fs.readdirSync(fullDir)) {
-          const stat = fs.statSync(path.join(fullDir, fn));
-          if (!stat.isFile()) continue;
-          const ext = path.extname(fn).toLowerCase();
-          const mime = ext === '.svg' ? 'image/svg+xml' : ext === '.webp' ? 'image/webp' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png';
-          insMedia.run(fn, fn, `/images/${d.sub}/${fn}`, mime, stat.size, d.folder, fn.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' '));
-        }
-      }
-    }
-  }
-
-  // Always ensure /images/textures and /images/swatches media entries are registered idempotently
-  for (const extraDir of ['textures', 'swatches']) {
-    const dirPath = path.join(env.rootDir, 'public', 'images', extraDir);
-    if (fs.existsSync(dirPath)) {
-      const insExtraMedia = db.prepare(
-        'INSERT OR IGNORE INTO media_library (filename, original_name, url, mime_type, size_bytes, folder, alt_text) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      );
-      for (const fn of fs.readdirSync(dirPath)) {
-        const stat = fs.statSync(path.join(dirPath, fn));
-        if (!stat.isFile()) continue;
-        insExtraMedia.run(
-          fn,
-          fn,
-          `/images/${extraDir}/${fn}`,
-          'image/webp',
-          stat.size,
-          extraDir,
-          fn.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' ')
-        );
-      }
-    }
-  }
-
-  // Seed rich cosmetic Product Variants & Texture references idempotently
-  seedProductVariantsIdempotently(db);
-  syncSkinSwatchCompositionsIdempotently(db);
-}
-
 const SWATCH_COMPOSITION_MAP = {
   'velvet-rose-satin-lipstick': {
     compositionImage: '/images/swatches/swatch-comp-lipstick.webp',
@@ -514,25 +247,6 @@ const SWATCH_COMPOSITION_MAP = {
     },
   },
 };
-
-function syncSkinSwatchCompositionsIdempotently(db) {
-  const prods = db.prepare('SELECT id, slug, swatch_composition_image FROM products').all();
-  const updProd = db.prepare("UPDATE products SET swatch_composition_image = ? WHERE id = ? AND swatch_composition_image = ''");
-  const updVarCoords = db.prepare(
-    'UPDATE product_variants SET swatch_pos_x = ?, swatch_pos_y = ?, swatch_angle = ? WHERE product_id = ? AND sku = ? AND swatch_pos_x IS NULL'
-  );
-
-  for (const p of prods) {
-    const cfg = SWATCH_COMPOSITION_MAP[p.slug];
-    if (!cfg) continue;
-    if (!p.swatch_composition_image) {
-      updProd.run(cfg.compositionImage, p.id);
-    }
-    for (const [sku, coords] of Object.entries(cfg.coordsBySku)) {
-      updVarCoords.run(coords.x, coords.y, coords.angle, p.id, sku);
-    }
-  }
-}
 
 const PRODUCT_VARIANTS_SEED = {
   'velvet-rose-satin-lipstick': [
@@ -856,24 +570,42 @@ const PRODUCT_VARIANTS_SEED = {
   ],
 };
 
-function seedProductVariantsIdempotently(db) {
-  const existingVariantCount = db.prepare('SELECT COUNT(*) AS count FROM product_variants').get().count;
-  if (existingVariantCount > 0) return;
+async function syncSkinSwatchCompositionsIdempotently(client) {
+  const prods = await queryAll(
+    'SELECT id, slug, swatch_composition_image FROM products',
+    [],
+    client
+  );
+  for (const p of prods) {
+    const cfg = SWATCH_COMPOSITION_MAP[p.slug];
+    if (!cfg) continue;
+    if (!p.swatch_composition_image) {
+      await client.query(
+        "UPDATE products SET swatch_composition_image = $1 WHERE id = $2 AND swatch_composition_image = ''",
+        [cfg.compositionImage, p.id]
+      );
+    }
+    for (const [sku, coords] of Object.entries(cfg.coordsBySku)) {
+      await client.query(
+        'UPDATE product_variants SET swatch_pos_x = $1, swatch_pos_y = $2, swatch_angle = $3 WHERE product_id = $4 AND sku = $5 AND swatch_pos_x IS NULL',
+        [coords.x, coords.y, coords.angle, p.id, sku]
+      );
+    }
+  }
+}
 
-  const prods = db.prepare('SELECT id, slug, stock FROM products').all();
-  const insVar = db.prepare(`
-    INSERT INTO product_variants (
-      product_id, variant_name, shade_name, shade_description, sku, swatch_color,
-      finish_type, price, stock, low_stock_threshold, is_active, sort_order,
-      product_image_url, swatch_image_url, texture_image_url, application_image_url
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
-  `);
-  const insVarImg = db.prepare(`
-    INSERT INTO product_variant_images (variant_id, image_url, image_type, alt_text, is_primary, sort_order)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-  const syncProdTotals = db.prepare(
-    'UPDATE products SET stock = ?, shade_or_size = ?, variations_json = ? WHERE id = ?'
+async function seedProductVariantsIdempotently(client) {
+  const countRow = await queryOne(
+    'SELECT COUNT(*)::int AS count FROM product_variants',
+    [],
+    client
+  );
+  if ((countRow?.count || 0) > 0) return;
+
+  const prods = await queryAll(
+    'SELECT id, slug, stock FROM products',
+    [],
+    client
   );
 
   for (const p of prods) {
@@ -882,75 +614,529 @@ function seedProductVariantsIdempotently(db) {
 
     let totalStock = 0;
     const names = [];
-    entries.forEach((v, idx) => {
+    for (let idx = 0; idx < entries.length; idx += 1) {
+      const v = entries[idx];
       totalStock += v.stock;
       names.push(v.variantName);
-      const r = insVar.run(
-        p.id,
-        v.variantName,
-        v.shadeName,
-        v.shadeDescription,
-        v.sku,
-        v.swatchColor,
-        v.finishType,
-        v.price ?? null,
-        v.stock,
-        8,
-        idx,
-        v.productImageUrl,
-        v.swatchImageUrl,
-        v.textureImageUrl,
-        v.applicationImageUrl || ''
+      const inserted = await queryOne(
+        `INSERT INTO product_variants (
+          product_id, variant_name, shade_name, shade_description, sku, swatch_color,
+          finish_type, price, stock, low_stock_threshold, is_active, sort_order,
+          product_image_url, swatch_image_url, texture_image_url, application_image_url
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE, $11, $12, $13, $14, $15)
+        RETURNING id`,
+        [
+          p.id,
+          v.variantName,
+          v.shadeName,
+          v.shadeDescription,
+          v.sku,
+          v.swatchColor,
+          v.finishType,
+          v.price ?? null,
+          v.stock,
+          8,
+          idx,
+          v.productImageUrl,
+          v.swatchImageUrl,
+          v.textureImageUrl,
+          v.applicationImageUrl || '',
+        ],
+        client
       );
-      const vid = r.lastInsertRowid;
-      insVarImg.run(vid, v.productImageUrl, 'product_angle', `${v.shadeName} product angle`, 1, 0);
+      const vid = inserted.id;
+      await client.query(
+        `INSERT INTO product_variant_images (variant_id, image_url, image_type, alt_text, is_primary, sort_order)
+         VALUES ($1, $2, 'product_angle', $3, TRUE, 0)`,
+        [vid, v.productImageUrl, `${v.shadeName} product angle`]
+      );
       if (v.swatchImageUrl) {
-        insVarImg.run(vid, v.swatchImageUrl, 'swatch', `${v.shadeName} swatch`, 0, 1);
+        await client.query(
+          `INSERT INTO product_variant_images (variant_id, image_url, image_type, alt_text, is_primary, sort_order)
+           VALUES ($1, $2, 'swatch', $3, FALSE, 1)`,
+          [vid, v.swatchImageUrl, `${v.shadeName} swatch`]
+        );
       }
       if (v.textureImageUrl && v.textureImageUrl !== v.swatchImageUrl) {
-        insVarImg.run(vid, v.textureImageUrl, 'texture', `${v.shadeName} texture close-up`, 0, 2);
+        await client.query(
+          `INSERT INTO product_variant_images (variant_id, image_url, image_type, alt_text, is_primary, sort_order)
+           VALUES ($1, $2, 'texture', $3, FALSE, 2)`,
+          [vid, v.textureImageUrl, `${v.shadeName} texture close-up`]
+        );
       }
       if (v.applicationImageUrl) {
-        insVarImg.run(vid, v.applicationImageUrl, 'application', `${v.shadeName} application view`, 0, 3);
+        await client.query(
+          `INSERT INTO product_variant_images (variant_id, image_url, image_type, alt_text, is_primary, sort_order)
+           VALUES ($1, $2, 'application', $3, FALSE, 3)`,
+          [vid, v.applicationImageUrl, `${v.shadeName} application view`]
+        );
       }
-    });
+    }
 
-    syncProdTotals.run(totalStock, names[0], JSON.stringify(names), p.id);
+    await client.query(
+      'UPDATE products SET stock = $1, shade_or_size = $2, variations_json = $3 WHERE id = $4',
+      [totalStock, names[0], JSON.stringify(names), p.id]
+    );
   }
 }
 
-/**
- * Returns the singleton SQLite database connection and ensures the schema is applied.
- */
-export function getDb(customPath) {
-  if (dbInstance && !customPath) {
-    return dbInstance;
+export async function runIdempotentMigrations(client) {
+  await ensureColumn(client, 'users', 'phone', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(client, 'users', 'notify_orders', 'BOOLEAN NOT NULL DEFAULT TRUE');
+  await ensureColumn(client, 'users', 'notify_promos', 'BOOLEAN NOT NULL DEFAULT TRUE');
+  await ensureColumn(client, 'users', 'account_status', "TEXT NOT NULL DEFAULT 'active'");
+  await ensureColumn(client, 'users', 'last_login_at', 'TIMESTAMPTZ NULL');
+
+  await ensureColumn(client, 'sessions', 'session_scope', "TEXT NOT NULL DEFAULT 'customer'");
+  await ensureColumn(client, 'categories', 'is_active', 'BOOLEAN NOT NULL DEFAULT TRUE');
+
+  await ensureColumn(client, 'products', 'sku', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(client, 'products', 'brand', "TEXT NOT NULL DEFAULT 'Elaré'");
+  await ensureColumn(client, 'products', 'product_type', "TEXT NOT NULL DEFAULT 'Cosmetics'");
+  await ensureColumn(client, 'products', 'variations_json', "TEXT NOT NULL DEFAULT '[]'");
+  await ensureColumn(client, 'products', 'cost_price', 'NUMERIC(10, 2) NOT NULL DEFAULT 0');
+  await ensureColumn(client, 'products', 'reserved_stock', 'INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn(client, 'products', 'low_stock_threshold', 'INTEGER NOT NULL DEFAULT 10');
+  await ensureColumn(client, 'products', 'status', "TEXT NOT NULL DEFAULT 'active'");
+  await ensureColumn(client, 'products', 'updated_at', 'TIMESTAMPTZ NOT NULL DEFAULT NOW()');
+  await ensureColumn(client, 'products', 'swatch_composition_image', "TEXT NOT NULL DEFAULT ''");
+
+  await ensureColumn(client, 'product_variants', 'swatch_pos_x', 'DOUBLE PRECISION NULL');
+  await ensureColumn(client, 'product_variants', 'swatch_pos_y', 'DOUBLE PRECISION NULL');
+  await ensureColumn(client, 'product_variants', 'swatch_angle', 'DOUBLE PRECISION NOT NULL DEFAULT -42');
+
+  await ensureColumn(client, 'reviews', 'moderation_status', "TEXT NOT NULL DEFAULT 'approved'");
+
+  await ensureColumn(client, 'orders', 'fulfillment_status', "TEXT NOT NULL DEFAULT 'Confirmed'");
+  await ensureColumn(client, 'orders', 'payment_status', "TEXT NOT NULL DEFAULT 'Pending Payment'");
+  await ensureColumn(client, 'orders', 'delivery_method', "TEXT NOT NULL DEFAULT 'standard'");
+  await ensureColumn(client, 'orders', 'payment_method', "TEXT NOT NULL DEFAULT 'cod'");
+  await ensureColumn(client, 'orders', 'tracking_reference', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(client, 'orders', 'estimated_delivery', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(client, 'orders', 'discount_amount', 'NUMERIC(10, 2) NOT NULL DEFAULT 0');
+  await ensureColumn(client, 'orders', 'contact_phone', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(client, 'orders', 'shipping_barangay', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(client, 'orders', 'shipping_province', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(client, 'orders', 'transaction_ref', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(client, 'orders', 'payment_verified', 'BOOLEAN NOT NULL DEFAULT FALSE');
+  await ensureColumn(client, 'orders', 'paid_at', 'TIMESTAMPTZ NULL');
+  await ensureColumn(client, 'orders', 'updated_by_admin_id', 'INTEGER NULL');
+  await ensureColumn(client, 'orders', 'updated_at', 'TIMESTAMPTZ NOT NULL DEFAULT NOW()');
+
+  await ensureColumn(client, 'order_items', 'selected_variant', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(client, 'order_items', 'variant_id', 'INTEGER NULL');
+  await ensureColumn(client, 'order_items', 'variant_sku', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(client, 'order_items', 'shade_name', "TEXT NOT NULL DEFAULT ''");
+
+  await ensureColumn(client, 'cart_items', 'variant_id', 'INTEGER NULL');
+  await ensureColumn(client, 'cart_items', 'variant_sku', "TEXT NOT NULL DEFAULT ''");
+
+  await ensureColumn(client, 'wishlists', 'variant_id', 'INTEGER NULL');
+  await ensureColumn(client, 'wishlists', 'selected_variant', "TEXT NOT NULL DEFAULT ''");
+
+  await ensureColumn(client, 'stock_movements', 'variant_id', 'INTEGER NULL');
+
+  await ensureColumn(client, 'contact_messages', 'category', "TEXT NOT NULL DEFAULT 'General Inquiry'");
+  await ensureColumn(client, 'contact_messages', 'ticket_number', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(client, 'contact_messages', 'status', "TEXT NOT NULL DEFAULT 'New'");
+  await ensureColumn(client, 'contact_messages', 'assigned_admin_id', 'INTEGER NULL');
+  await ensureColumn(client, 'contact_messages', 'admin_reply', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(client, 'contact_messages', 'responded_at', 'TIMESTAMPTZ NULL');
+
+  await client.query(
+    "UPDATE categories SET name = 'Makeup Accessories' WHERE slug = 'accessories' AND name = 'Accessories'"
+  );
+
+  // Upgrade any pre-PHP product prices (< ₱149) idempotently
+  const priceCheckRows = await queryAll(
+    'SELECT id, slug, price FROM products WHERE price < 149',
+    [],
+    client
+  );
+  for (const row of priceCheckRows) {
+    const cfg = PHP_PRODUCT_PRICES[row.slug];
+    if (cfg) {
+      await client.query(
+        'UPDATE products SET price = $1, original_price = $2, discount_percent = $3 WHERE id = $4',
+        [cfg.price, cfg.original, cfg.discount, row.id]
+      );
+    }
   }
 
-  const targetPath = customPath || env.dbPath;
-  const dir = path.dirname(targetPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+  // Only seed default multi-angle gallery when a product has no images yet
+  // so administrator gallery edits persist cleanly across restarts.
+  const allProducts = await queryAll(
+    'SELECT id, slug, image_url FROM products',
+    [],
+    client
+  );
+  for (const prod of allProducts) {
+    const entries = PRODUCT_ANGLES_MAP[prod.slug] || [
+      { url: prod.image_url, label: 'Front View' },
+    ];
+    const existingCountRow = await queryOne(
+      'SELECT COUNT(*)::int AS count FROM product_images WHERE product_id = $1',
+      [prod.id],
+      client
+    );
+    if ((existingCountRow?.count || 0) === 0) {
+      for (let idx = 0; idx < entries.length; idx += 1) {
+        const entry = entries[idx];
+        await client.query(
+          'INSERT INTO product_images (product_id, image_url, view_label, sort_order) VALUES ($1, $2, $3, $4)',
+          [prod.id, entry.url, entry.label, idx]
+        );
+      }
+      await client.query(
+        'UPDATE products SET gallery_urls = $1 WHERE id = $2',
+        [JSON.stringify(entries.map((entry) => entry.url)), prod.id]
+      );
+    }
   }
 
-  const db = new DatabaseSync(targetPath);
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec('PRAGMA journal_mode = WAL;');
+  // Backfill SKU & cost price if empty
+  const prodMetaRows = await queryAll(
+    'SELECT id, slug, category_slug, price, sku, cost_price, stock, image_url, shade_or_size FROM products ORDER BY id ASC',
+    [],
+    client
+  );
+  for (const p of prodMetaRows) {
+    if (!p.sku || Number(p.cost_price) <= 0) {
+      const sku = `ELR-${String(p.category_slug || 'COS').slice(0, 3).toUpperCase()}-${String(p.id).padStart(3, '0')}`;
+      const costPrice = Math.round(Number(p.price || 199) * 0.52);
+      const pType =
+        p.category_slug === 'skincare'
+          ? 'Skincare Treatment'
+          : p.category_slug === 'accessories'
+          ? 'Beauty Tool'
+          : 'Color Cosmetics';
+      const varsJson = JSON.stringify([p.shade_or_size]);
+      await client.query(
+        'UPDATE products SET sku = $1, cost_price = $2, product_type = $3, variations_json = $4, updated_at = COALESCE(updated_at, NOW()) WHERE id = $5',
+        [sku, costPrice, pType, varsJson, p.id]
+      );
+    }
+  }
 
-  const schemaPath = path.join(env.rootDir, 'database', 'schema.sql');
+  await seedProductVariantsIdempotently(client);
+  await syncSkinSwatchCompositionsIdempotently(client);
+
+  const movCountRow = await queryOne(
+    'SELECT COUNT(*)::int AS count FROM stock_movements',
+    [],
+    client
+  );
+  if ((movCountRow?.count || 0) === 0 && prodMetaRows.length > 0) {
+    for (const p of prodMetaRows) {
+      await client.query(
+        `INSERT INTO stock_movements (product_id, movement_type, previous_stock, quantity_delta, new_stock, reason, supplier, reference_number, notes, admin_name)
+         VALUES ($1, 'initial_seed', 0, $2, $3, 'Initial Atelier Stock Intake', 'Elaré Maison Lab', $4, 'Opening catalog stock balance', 'System')`,
+        [p.id, p.stock, p.stock, `INIT-${String(p.id).padStart(4, '0')}`]
+      );
+    }
+  }
+
+  const blankTickets = await queryAll(
+    "SELECT id FROM contact_messages WHERE ticket_number = ''",
+    [],
+    client
+  );
+  for (const t of blankTickets) {
+    await client.query(
+      'UPDATE contact_messages SET ticket_number = $1 WHERE id = $2',
+      [`TKT-${String(t.id).padStart(5, '0')}`, t.id]
+    );
+  }
+
+  const colCountRow = await queryOne(
+    'SELECT COUNT(*)::int AS count FROM collections',
+    [],
+    client
+  );
+  if ((colCountRow?.count || 0) === 0) {
+    const defaultCollections = [
+      ['rose-collection', 'The Elaré Rose Collection', 'A refined selection of beauty essentials inspired by soft tones and timeless elegance.', '/images/banners/hero-cosmetics.png', 1],
+      ['everyday-elegance', 'Everyday Elegance', 'Beauty essentials suitable for everyday makeup routines.', '/images/products/petal-veil-blush.png', 2],
+      ['skincare-ritual', 'The Skincare Ritual', 'A collection of skincare products for daily self-care.', '/images/products/rose-quartz-serum.png', 3],
+      ['beauty-edit', 'The Beauty Edit', 'A curated collection of selected makeup and beauty products.', '/images/banners/promo-collection.png', 4],
+    ];
+    for (const c of defaultCollections) {
+      await client.query(
+        'INSERT INTO collections (slug, title, description, image_url, display_order, is_active) VALUES ($1, $2, $3, $4, $5, TRUE)',
+        c
+      );
+    }
+  }
+
+  const cmsCountRow = await queryOne(
+    'SELECT COUNT(*)::int AS count FROM cms_content',
+    [],
+    client
+  );
+  if ((cmsCountRow?.count || 0) === 0) {
+    const insCmsSql =
+      'INSERT INTO cms_content (section_key, title, subtitle, body, image_url, payload_json, is_active) VALUES ($1, $2, $3, $4, $5, $6, TRUE)';
+    await client.query(insCmsSql, [
+      'hero',
+      'Breathe in beauty. Wear Elaré.',
+      'Maison Elaré',
+      'Thoughtfully crafted skincare, luminous complexion essentials, and velvet rose color designed to celebrate effortless poise in every touch.',
+      '/images/banners/hero-cosmetics.png',
+      JSON.stringify({
+        ctaPrimary: 'Shop Now',
+        ctaSecondary: 'Our Philosophy',
+        welcomeCustomerTitle: 'Welcome back',
+        welcomeCustomerSubtitle:
+          'Your beauty journey continues with Elaré. Discover something beautiful today.',
+      }),
+    ]);
+    await client.query(insCmsSql, [
+      'signature_atelier',
+      'Signature Atelier',
+      'Curated Icons',
+      'Refined formulas presented on blush silk and sculpted stone.',
+      '/images/products/velvet-silk-foundation.png',
+      JSON.stringify({
+        slides: [
+          {
+            id: 'foundation-pump',
+            label: 'Skincare Pump Bottle',
+            productName: 'Velvet Silk Luminous Foundation',
+            description: 'Velvet skincare & soft-focus pigments',
+            imageUrl: '/images/products/velvet-silk-foundation.png',
+            alternateUrl: '/images/products/velvet-silk-foundation-three-quarter.webp',
+            imageAlt: 'Elaré Velvet Silk Luminous Foundation skincare pump bottle',
+            slug: 'velvet-silk-luminous-foundation',
+          },
+          {
+            id: 'glow-serum',
+            label: 'Dropper Serum Bottle',
+            productName: 'Rose Quartz Cellular Glow Serum',
+            description: 'Luminous botanical drops for dewy, cushioned radiance',
+            imageUrl: '/images/products/rose-quartz-serum.png',
+            alternateUrl: '/images/products/rose-quartz-serum-closeup.webp',
+            imageAlt: 'Elaré Rose Quartz Cellular Glow Serum dropper bottle',
+            slug: 'rose-quartz-cellular-glow-serum',
+          },
+          {
+            id: 'velvet-lipstick',
+            label: 'Cosmetic Lipstick',
+            productName: 'Velvet Rose Satin Lipstick',
+            description: 'Petal-soft dusty rose pigment with cashmere comfort',
+            imageUrl: '/images/products/velvet-rose-lipstick.png',
+            alternateUrl: '/images/products/velvet-rose-lipstick-three-quarter.webp',
+            imageAlt: 'Elaré Velvet Rose Satin Lipstick tube',
+            slug: 'velvet-rose-satin-lipstick',
+          },
+        ],
+      }),
+    ]);
+    await client.query(insCmsSql, [
+      'philosophy',
+      'Our Philosophy',
+      'Maison Elaré',
+      'At Elaré, we believe that beauty is more than appearance. It is an expression of confidence, individuality, and self-love. Our philosophy is rooted in the idea that every person deserves to feel beautiful, comfortable, and confident in their own skin.',
+      '/images/banners/promo-collection.png',
+      JSON.stringify({
+        secondaryBody:
+          'We believe that beauty should feel effortless and empowering. That is why Elaré celebrates the little moments of self-care, the confidence of a favorite makeup look, and the elegance found in everyday routines.',
+        pillars: [
+          {
+            number: '01',
+            title: 'Beauty in Individuality',
+            description:
+              'We celebrate every expression of beauty—encouraging you to embrace your natural features, personal preferences, and unique style with quiet confidence.',
+          },
+          {
+            number: '02',
+            title: 'Elegance in Simplicity',
+            description:
+              'True elegance lives in thoughtful details, timeless aesthetics, and effortless formulas designed to elevate your daily routine without complication.',
+          },
+          {
+            number: '03',
+            title: 'Confidence in Every Touch',
+            description:
+              'Small beauty rituals and serene self-care moments nurture comfort, poise, and authentic self-expression from morning preparation to evening grace.',
+          },
+        ],
+      }),
+    ]);
+    await client.query(insCmsSql, [
+      'contact_info',
+      'Get in Touch',
+      'Elaré Concierge',
+      'Questions about shade matching, skincare layering, or an order? Our beauty specialists are delighted to assist.',
+      '',
+      JSON.stringify({
+        email: 'pamela@elarebeauty.com',
+        supportEmail: 'concierge@elarebeauty.com',
+        hours: 'Mon – Fri, 9:00 AM – 6:00 PM PHT',
+        address: 'Cabuyao City, Laguna, Philippines',
+      }),
+    ]);
+  }
+
+  const settingsCountRow = await queryOne(
+    'SELECT COUNT(*)::int AS count FROM system_settings',
+    [],
+    client
+  );
+  if ((settingsCountRow?.count || 0) === 0) {
+    const insSetSql =
+      'INSERT INTO system_settings (setting_key, setting_json) VALUES ($1, $2)';
+    await client.query(insSetSql, [
+      'store',
+      JSON.stringify({
+        storeName: 'Elaré',
+        tagline: 'Breathe in beauty. Wear Elaré.',
+        logoUrl: '/images/logo/elare-logo.svg',
+        contactEmail: 'pamela@elarebeauty.com',
+        supportEmail: 'concierge@elarebeauty.com',
+        storeAddress: 'Cabuyao City, Laguna, Philippines',
+      }),
+    ]);
+    await client.query(insSetSql, [
+      'currency',
+      JSON.stringify({
+        code: 'PHP',
+        symbol: '₱',
+        locale: 'en-PH',
+        minProductPrice: 149,
+        maxProductPrice: 499,
+      }),
+    ]);
+    await client.query(insSetSql, [
+      'inventory',
+      JSON.stringify({
+        defaultLowStockThreshold: 10,
+        reservationPolicy: 'deduct_on_order_restore_on_cancel',
+        lowStockAlertsEnabled: true,
+      }),
+    ]);
+    await client.query(insSetSql, [
+      'orders',
+      JSON.stringify({
+        standardShippingFee: 45,
+        expressShippingFee: 95,
+        taxRatePercent: 8,
+        allowCustomerCancelStatuses: ['Pending', 'Confirmed'],
+      }),
+    ]);
+    await client.query(insSetSql, [
+      'website',
+      JSON.stringify({
+        showTestimonials: true,
+        showNewsletter: true,
+        showSignatureAtelier: true,
+        footerAbout:
+          'Thoughtfully crafted skincare, luminous pigments, and everyday beauty rituals designed to celebrate your individuality.',
+      }),
+    ]);
+  }
+
+  const mediaCountRow = await queryOne(
+    'SELECT COUNT(*)::int AS count FROM media_library',
+    [],
+    client
+  );
+  if ((mediaCountRow?.count || 0) === 0) {
+    const insMediaSql =
+      'INSERT INTO media_library (filename, original_name, url, mime_type, size_bytes, folder, alt_text) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (url) DO NOTHING';
+    const seedDirs = [
+      { sub: 'banners', folder: 'banners' },
+      { sub: 'products', folder: 'products' },
+      { sub: 'logo', folder: 'brand' },
+    ];
+    for (const d of seedDirs) {
+      const fullDir = path.join(env.rootDir, 'public', 'images', d.sub);
+      if (fs.existsSync(fullDir)) {
+        for (const fn of fs.readdirSync(fullDir)) {
+          const stat = fs.statSync(path.join(fullDir, fn));
+          if (!stat.isFile()) continue;
+          const ext = path.extname(fn).toLowerCase();
+          const mime =
+            ext === '.svg'
+              ? 'image/svg+xml'
+              : ext === '.webp'
+              ? 'image/webp'
+              : ext === '.jpg' || ext === '.jpeg'
+              ? 'image/jpeg'
+              : 'image/png';
+          await client.query(insMediaSql, [
+            fn,
+            fn,
+            `/images/${d.sub}/${fn}`,
+            mime,
+            stat.size,
+            d.folder,
+            fn.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' '),
+          ]);
+        }
+      }
+    }
+  }
+
+  // Always ensure /images/textures and /images/swatches media entries are registered idempotently
+  const insExtraMediaSql =
+    'INSERT INTO media_library (filename, original_name, url, mime_type, size_bytes, folder, alt_text) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (url) DO NOTHING';
+  for (const extraDir of ['textures', 'swatches']) {
+    const dirPath = path.join(env.rootDir, 'public', 'images', extraDir);
+    if (fs.existsSync(dirPath)) {
+      for (const fn of fs.readdirSync(dirPath)) {
+        const stat = fs.statSync(path.join(dirPath, fn));
+        if (!stat.isFile()) continue;
+        await client.query(insExtraMediaSql, [
+          fn,
+          fn,
+          `/images/${extraDir}/${fn}`,
+          'image/webp',
+          stat.size,
+          extraDir,
+          fn.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' '),
+        ]);
+      }
+    }
+  }
+}
+
+export async function ensurePgSchemaAndMigrations(customPool = null) {
+  const pool = customPool || getPool();
+  const schemaPath = path.join(env.rootDir, 'database', 'schema-pg.sql');
   const schemaSql = fs.readFileSync(schemaPath, 'utf-8');
-  db.exec(schemaSql);
-  runIdempotentMigrations(db);
 
-  if (!customPath) {
-    dbInstance = db;
+  const client = await pool.connect();
+  try {
+    await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_ADVISORY_LOCK_KEY]);
+    await client.query('BEGIN');
+    await client.query(schemaSql);
+    await runIdempotentMigrations(client);
+    await client.query('COMMIT');
+    return pool;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_ADVISORY_LOCK_KEY]).catch(() => {});
+    client.release();
   }
-  return db;
 }
 
-export function closeDb() {
-  if (dbInstance) {
-    dbInstance.close();
-    dbInstance = null;
+export function setPool(customPool) {
+  poolInstance = customPool || null;
+}
+
+export async function closePool() {
+  if (poolInstance) {
+    await poolInstance.end();
+    poolInstance = null;
   }
+}
+
+export const closeDb = closePool;
+
+export function getDb() {
+  throw new Error(
+    'Legacy synchronous SQLite getDb() is disabled during PostgreSQL migration. Use async getPool(), query(), or withTransaction() (Phase 3 pending for catalog/order/admin handlers).'
+  );
 }

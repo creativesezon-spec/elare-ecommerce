@@ -24,52 +24,53 @@ import {
   X,
 } from 'lucide-react';
 import { useAdminAuth } from '../../context/AdminAuthContext';
+import { ADMIN_ROUTE_PERMISSIONS } from '../../config/adminPermissions';
 import ElareLogo from '../common/ElareLogo';
 
 const NAV_SECTIONS = [
   {
     group: 'MAIN',
     items: [
-      { to: '/admin/dashboard', label: 'Dashboard', icon: LayoutDashboard, perm: 'dashboard.view' },
-      { to: '/admin/analytics', label: 'Sales Analytics', icon: BarChart3, perm: 'dashboard.view' },
+      { to: '/admin/dashboard', label: 'Dashboard', icon: LayoutDashboard, perm: ADMIN_ROUTE_PERMISSIONS.dashboard },
+      { to: '/admin/analytics', label: 'Sales Analytics', icon: BarChart3, perm: ADMIN_ROUTE_PERMISSIONS.analytics },
     ],
   },
   {
     group: 'STORE MANAGEMENT',
     items: [
-      { to: '/admin/products', label: 'Products', icon: Package, perm: ['products.read', 'inventory.read'] },
-      { to: '/admin/categories', label: 'Categories', icon: FolderKanban, perm: ['categories.write', 'products.read', 'cms.read'] },
-      { to: '/admin/inventory', label: 'Inventory', icon: Boxes, perm: 'inventory.read' },
-      { to: '/admin/stock-movements', label: 'Stock Movements', icon: History, perm: 'inventory.read' },
-      { to: '/admin/orders', label: 'Orders', icon: ShoppingBag, perm: 'orders.read' },
-      { to: '/admin/payments', label: 'Payments', icon: CreditCard, perm: 'payments.read' },
-      { to: '/admin/customers', label: 'Customers', icon: Users, perm: 'customers.read' },
+      { to: '/admin/products', label: 'Products', icon: Package, perm: ADMIN_ROUTE_PERMISSIONS.products },
+      { to: '/admin/categories', label: 'Categories', icon: FolderKanban, perm: ADMIN_ROUTE_PERMISSIONS.categories },
+      { to: '/admin/inventory', label: 'Inventory', icon: Boxes, perm: ADMIN_ROUTE_PERMISSIONS.inventory },
+      { to: '/admin/stock-movements', label: 'Stock Movements', icon: History, perm: ADMIN_ROUTE_PERMISSIONS.stockMovements },
+      { to: '/admin/orders', label: 'Orders', icon: ShoppingBag, perm: ADMIN_ROUTE_PERMISSIONS.orders },
+      { to: '/admin/payments', label: 'Payments', icon: CreditCard, perm: ADMIN_ROUTE_PERMISSIONS.payments },
+      { to: '/admin/customers', label: 'Customers', icon: Users, perm: ADMIN_ROUTE_PERMISSIONS.customers },
     ],
   },
   {
     group: 'WEBSITE MANAGEMENT',
     items: [
-      { to: '/admin/content', label: 'Homepage Content', icon: Layers, perm: 'cms.read' },
-      { to: '/admin/atelier', label: 'Signature Atelier', icon: Sparkles, perm: 'cms.read' },
-      { to: '/admin/collections', label: 'Collections', icon: Layers, perm: ['collections.write', 'cms.read'] },
-      { to: '/admin/promotions', label: 'Promotions', icon: Tag, perm: 'promotions.read' },
-      { to: '/admin/media', label: 'Media Library', icon: Image, perm: 'media.read' },
-      { to: '/admin/reviews', label: 'Reviews', icon: MessageSquare, perm: 'reviews.read' },
+      { to: '/admin/content', label: 'Homepage Content', icon: Layers, perm: ADMIN_ROUTE_PERMISSIONS.cms },
+      { to: '/admin/atelier', label: 'Signature Atelier', icon: Sparkles, perm: ADMIN_ROUTE_PERMISSIONS.cms },
+      { to: '/admin/collections', label: 'Collections', icon: Layers, perm: ADMIN_ROUTE_PERMISSIONS.collections },
+      { to: '/admin/promotions', label: 'Promotions', icon: Tag, perm: ADMIN_ROUTE_PERMISSIONS.promotions },
+      { to: '/admin/media', label: 'Media Library', icon: Image, perm: ADMIN_ROUTE_PERMISSIONS.media },
+      { to: '/admin/reviews', label: 'Reviews', icon: MessageSquare, perm: ADMIN_ROUTE_PERMISSIONS.reviews },
     ],
   },
   {
     group: 'CUSTOMER SERVICE',
     items: [
-      { to: '/admin/support', label: 'Support Tickets', icon: HelpCircle, perm: 'support.read' },
+      { to: '/admin/support', label: 'Support Tickets', icon: HelpCircle, perm: ADMIN_ROUTE_PERMISSIONS.support },
     ],
   },
   {
     group: 'ADMINISTRATION',
     items: [
-      { to: '/admin/staff', label: 'Staff & Roles', icon: UserCog, perm: 'staff.manage' },
-      { to: '/admin/reports', label: 'Reports', icon: FileBarChart, perm: ['reports.inventory', 'reports.orders', 'dashboard.view'] },
-      { to: '/admin/audit-logs', label: 'Audit Logs', icon: Activity, perm: 'audit.read' },
-      { to: '/admin/settings', label: 'System Settings', icon: Settings, perm: 'settings.manage' },
+      { to: '/admin/staff', label: 'Staff & Roles', icon: UserCog, perm: ADMIN_ROUTE_PERMISSIONS.staff },
+      { to: '/admin/reports', label: 'Reports', icon: FileBarChart, perm: ADMIN_ROUTE_PERMISSIONS.reports },
+      { to: '/admin/audit-logs', label: 'Audit Logs', icon: Activity, perm: ADMIN_ROUTE_PERMISSIONS.auditLogs },
+      { to: '/admin/settings', label: 'System Settings', icon: Settings, perm: ADMIN_ROUTE_PERMISSIONS.settings },
     ],
   },
 ];

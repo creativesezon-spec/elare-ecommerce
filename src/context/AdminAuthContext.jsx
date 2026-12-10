@@ -7,6 +7,7 @@ import {
 } from 'react';
 import { adminService } from '../services/adminService';
 import { authService } from '../services/authService';
+import { checkAdminPermission } from '../config/adminPermissions';
 
 const AdminAuthContext = createContext(null);
 
@@ -68,10 +69,7 @@ export function AdminAuthProvider({ children }) {
   const hasPermission = useCallback(
     (perm) => {
       if (!adminUser) return false;
-      const perms = adminUser.permissions || [];
-      if (perms.includes('*')) return true;
-      if (Array.isArray(perm)) return perm.some((p) => perms.includes(p));
-      return perms.includes(perm);
+      return checkAdminPermission(adminUser.permissions || [], perm);
     },
     [adminUser]
   );

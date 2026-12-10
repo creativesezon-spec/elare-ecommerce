@@ -1,7 +1,11 @@
-import bcrypt from 'bcryptjs';
 import { pathToFileURL } from 'node:url';
-import { getDb } from './db.js';
-import { env } from './env.js';
+import {
+  closePool,
+  ensurePgSchemaAndMigrations,
+  getPool,
+  queryOne,
+  withTransaction,
+} from './db.js';
 
 const CATEGORIES = [
   {
@@ -71,13 +75,13 @@ const PRODUCTS = [
     price: 299,
     original_price: null,
     discount_percent: 0,
-    rating: 4.9,
-    review_count: 2,
+    rating: 0,
+    review_count: 0,
     stock: 34,
     image_url: '/images/products/velvet-silk-foundation.png',
-    is_featured: 1,
-    is_bestseller: 1,
-    is_new_arrival: 0,
+    is_featured: true,
+    is_bestseller: true,
+    is_new_arrival: false,
   },
   {
     slug: 'petal-veil-soft-focus-blush',
@@ -95,13 +99,13 @@ const PRODUCTS = [
     price: 249,
     original_price: 299,
     discount_percent: 17,
-    rating: 4.9,
-    review_count: 2,
+    rating: 0,
+    review_count: 0,
     stock: 28,
     image_url: '/images/products/petal-veil-blush.png',
-    is_featured: 1,
-    is_bestseller: 1,
-    is_new_arrival: 0,
+    is_featured: true,
+    is_bestseller: true,
+    is_new_arrival: false,
   },
   {
     slug: 'lumiere-radiant-touch-concealer',
@@ -119,13 +123,13 @@ const PRODUCTS = [
     price: 179,
     original_price: null,
     discount_percent: 0,
-    rating: 4.7,
-    review_count: 1,
+    rating: 0,
+    review_count: 0,
     stock: 42,
     image_url: '/images/products/lumiere-concealer.png',
-    is_featured: 0,
-    is_bestseller: 0,
-    is_new_arrival: 1,
+    is_featured: false,
+    is_bestseller: false,
+    is_new_arrival: true,
   },
   {
     slug: 'velvet-rose-satin-lipstick',
@@ -143,13 +147,13 @@ const PRODUCTS = [
     price: 199,
     original_price: null,
     discount_percent: 0,
-    rating: 4.9,
-    review_count: 2,
+    rating: 0,
+    review_count: 0,
     stock: 40,
     image_url: '/images/products/velvet-rose-lipstick.png',
-    is_featured: 1,
-    is_bestseller: 1,
-    is_new_arrival: 0,
+    is_featured: true,
+    is_bestseller: true,
+    is_new_arrival: false,
   },
   {
     slug: 'petal-gloss-nourishing-lip-elixir',
@@ -167,13 +171,13 @@ const PRODUCTS = [
     price: 149,
     original_price: 179,
     discount_percent: 17,
-    rating: 4.8,
-    review_count: 1,
+    rating: 0,
+    review_count: 0,
     stock: 50,
     image_url: '/images/products/petal-gloss-elixir.png',
-    is_featured: 0,
-    is_bestseller: 1,
-    is_new_arrival: 1,
+    is_featured: false,
+    is_bestseller: true,
+    is_new_arrival: true,
   },
   {
     slug: 'blush-hour-9-pan-eyeshadow-palette',
@@ -191,13 +195,13 @@ const PRODUCTS = [
     price: 449,
     original_price: null,
     discount_percent: 0,
-    rating: 4.9,
-    review_count: 1,
+    rating: 0,
+    review_count: 0,
     stock: 22,
     image_url: '/images/products/blush-hour-palette.png',
-    is_featured: 1,
-    is_bestseller: 1,
-    is_new_arrival: 0,
+    is_featured: true,
+    is_bestseller: true,
+    is_new_arrival: false,
   },
   {
     slug: 'silk-lash-lengthening-mascara',
@@ -215,13 +219,13 @@ const PRODUCTS = [
     price: 219,
     original_price: null,
     discount_percent: 0,
-    rating: 4.7,
-    review_count: 1,
+    rating: 0,
+    review_count: 0,
     stock: 36,
     image_url: '/images/products/silk-lash-mascara.png',
-    is_featured: 0,
-    is_bestseller: 0,
-    is_new_arrival: 1,
+    is_featured: false,
+    is_bestseller: false,
+    is_new_arrival: true,
   },
   {
     slug: 'rose-quartz-cellular-glow-serum',
@@ -239,13 +243,13 @@ const PRODUCTS = [
     price: 399,
     original_price: 459,
     discount_percent: 13,
-    rating: 5.0,
-    review_count: 2,
+    rating: 0,
+    review_count: 0,
     stock: 19,
     image_url: '/images/products/rose-quartz-serum.png',
-    is_featured: 1,
-    is_bestseller: 1,
-    is_new_arrival: 0,
+    is_featured: true,
+    is_bestseller: true,
+    is_new_arrival: false,
   },
   {
     slug: 'cloud-hydra-whipped-creme',
@@ -263,13 +267,13 @@ const PRODUCTS = [
     price: 349,
     original_price: null,
     discount_percent: 0,
-    rating: 4.8,
-    review_count: 1,
+    rating: 0,
+    review_count: 0,
     stock: 27,
     image_url: '/images/products/cloud-hydra-cream.png',
-    is_featured: 1,
-    is_bestseller: 0,
-    is_new_arrival: 1,
+    is_featured: true,
+    is_bestseller: false,
+    is_new_arrival: true,
   },
   {
     slug: 'rosewater-dew-mist-toner',
@@ -287,13 +291,13 @@ const PRODUCTS = [
     price: 229,
     original_price: null,
     discount_percent: 0,
-    rating: 4.8,
-    review_count: 1,
+    rating: 0,
+    review_count: 0,
     stock: 44,
     image_url: '/images/products/rose-mist-toner.png',
-    is_featured: 0,
-    is_bestseller: 1,
-    is_new_arrival: 0,
+    is_featured: false,
+    is_bestseller: true,
+    is_new_arrival: false,
   },
   {
     slug: 'rose-quartz-sculpting-gua-sha-set',
@@ -310,13 +314,13 @@ const PRODUCTS = [
     price: 329,
     original_price: 389,
     discount_percent: 15,
-    rating: 4.9,
-    review_count: 1,
+    rating: 0,
+    review_count: 0,
     stock: 21,
     image_url: '/images/products/rose-jade-gua-sha.png',
-    is_featured: 0,
-    is_bestseller: 0,
-    is_new_arrival: 1,
+    is_featured: false,
+    is_bestseller: false,
+    is_new_arrival: true,
   },
   {
     slug: 'cloud-silk-4-piece-brush-collection',
@@ -333,333 +337,101 @@ const PRODUCTS = [
     price: 499,
     original_price: null,
     discount_percent: 0,
-    rating: 4.9,
-    review_count: 1,
+    rating: 0,
+    review_count: 0,
     stock: 18,
     image_url: '/images/products/cloud-silk-brush-set.png',
-    is_featured: 0,
-    is_bestseller: 1,
-    is_new_arrival: 0,
+    is_featured: false,
+    is_bestseller: true,
+    is_new_arrival: false,
   },
 ];
 
-const INITIAL_REVIEWS = [
-  {
-    product_slug: 'velvet-silk-luminous-foundation',
-    author_name: 'Camille Laurent',
-    rating: 5,
-    title: 'Looks just like healthy glowing skin',
-    comment:
-      'The texture feels like a serum and wears beautifully for an entire workday without oxidizing or clinging to dry patches.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'velvet-silk-luminous-foundation',
-    author_name: 'Hannah Park',
-    rating: 5,
-    title: 'My new everyday staple',
-    comment:
-      'Effortless coverage and the frosted glass bottle looks gorgeous on my vanity.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'petal-veil-soft-focus-blush',
-    author_name: 'Sofia Alverez',
-    rating: 5,
-    title: 'The prettiest dusty peony flush',
-    comment:
-      'Blends like a dream with zero patchiness and gives the softest blurred cheek effect.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'petal-veil-soft-focus-blush',
-    author_name: 'Elena Brooks',
-    rating: 5,
-    title: 'Worth every penny',
-    comment:
-      'Buildable color that lasts all evening. The compact feels sturdy and luxurious.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'velvet-rose-satin-lipstick',
-    author_name: 'Margot Chen',
-    rating: 5,
-    title: 'Comfort meets rich color',
-    comment:
-      'Finally a satin-matte lipstick that never dries out my lips. #104 Rosewood Whisper flatters every look.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'velvet-rose-satin-lipstick',
-    author_name: 'Isabelle Moreau',
-    rating: 5,
-    title: 'Sophisticated neutral rose',
-    comment: 'Glides on effortlessly and fades evenly after coffee.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'rose-quartz-cellular-glow-serum',
-    author_name: 'Nadia Patel',
-    rating: 5,
-    title: 'Instant glass-skin hydration',
-    comment:
-      'Three drops under moisturizer made my skin look noticeably plumper and calmer within a week.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'rose-quartz-cellular-glow-serum',
-    author_name: 'Claire Bennett',
-    rating: 5,
-    title: 'Delicate rose scent and zero stickiness',
-    comment:
-      'Absorbs right away and pairs wonderfully beneath Velvet Silk Foundation.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'blush-hour-9-pan-eyeshadow-palette',
-    author_name: 'Amélie Dubois',
-    rating: 5,
-    title: 'Effortless day-to-night rose tones',
-    comment: 'Every shade in the palette is wearable and blends seamlessly.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'cloud-hydra-whipped-creme',
-    author_name: 'Maya Lin',
-    rating: 5,
-    title: 'Cloud-soft and soothing',
-    comment: 'Calmed my winter redness overnight without feeling heavy.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'petal-gloss-nourishing-lip-elixir',
-    author_name: 'Chloe Bennett',
-    rating: 5,
-    title: 'Mirror shine without stickiness',
-    comment: 'Feels like a nourishing lip mask with the prettiest sheer pink tint.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'lumiere-radiant-touch-concealer',
-    author_name: 'Zoe Reyes',
-    rating: 5,
-    title: 'Zero creasing under the eyes',
-    comment: 'Lightweight yet brightens dark circles instantly.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'silk-lash-lengthening-mascara',
-    author_name: 'Ava Sterling',
-    rating: 5,
-    title: 'Defined, feathery lashes',
-    comment: 'No panda eyes at the end of the day and removes gently with warm water.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'rosewater-dew-mist-toner',
-    author_name: 'Sienna Wu',
-    rating: 5,
-    title: 'Ultra-fine mist nozzle',
-    comment: 'Refreshes midday makeup without disturbing foundation at all.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'rose-quartz-sculpting-gua-sha-set',
-    author_name: 'Nora Vance',
-    rating: 5,
-    title: 'Spa ritual at home',
-    comment: 'Stays cool on the skin and immediately reduces morning puffiness.',
-    verified_purchase: 1,
-  },
-  {
-    product_slug: 'cloud-silk-4-piece-brush-collection',
-    author_name: 'Lily Dawson',
-    rating: 5,
-    title: 'Softest brushes I own',
-    comment: 'Zero shedding after washing and the pastel pink handles are stunning.',
-    verified_purchase: 1,
-  },
-];
+/**
+ * Applies PostgreSQL schema and seeds initial catalog/CMS/settings if empty.
+ * Never seeds demo customer accounts or administrator accounts.
+ */
+export async function initializeDatabase(customPool = null) {
+  const pool = customPool || getPool();
+  await ensurePgSchemaAndMigrations(pool);
 
-export function initializeDatabase(customDb) {
-  const db = customDb || getDb();
-
-  const existingCategories = db
-    .prepare('SELECT COUNT(*) AS count FROM categories')
-    .get();
-
-  if (existingCategories.count === 0) {
-    const insertCat = db.prepare(
-      'INSERT INTO categories (slug, name, description, image_url, display_order) VALUES (?, ?, ?, ?, ?)'
-    );
-    for (const cat of CATEGORIES) {
-      insertCat.run(
-        cat.slug,
-        cat.name,
-        cat.description,
-        cat.image_url,
-        cat.display_order
+  await withTransaction(
+    async (client) => {
+      const catCount = await queryOne(
+        'SELECT COUNT(*)::int AS count FROM categories',
+        [],
+        client
       );
-    }
-  }
-
-  const existingProducts = db
-    .prepare('SELECT COUNT(*) AS count FROM products')
-    .get();
-
-  if (existingProducts.count === 0) {
-    const insertProd = db.prepare(`
-      INSERT INTO products (
-        slug, name, category_slug, short_description, full_description,
-        ingredients, how_to_use, shade_or_size, price, original_price,
-        discount_percent, rating, review_count, stock, image_url, gallery_urls,
-        is_featured, is_bestseller, is_new_arrival
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    for (const p of PRODUCTS) {
-      insertProd.run(
-        p.slug,
-        p.name,
-        p.category_slug,
-        p.short_description,
-        p.full_description,
-        p.ingredients,
-        p.how_to_use,
-        p.shade_or_size,
-        p.price,
-        p.original_price,
-        p.discount_percent,
-        p.rating,
-        p.review_count,
-        p.stock,
-        p.image_url,
-        JSON.stringify([p.image_url]),
-        p.is_featured,
-        p.is_bestseller,
-        p.is_new_arrival
-      );
-    }
-
-    const findProdId = db.prepare('SELECT id FROM products WHERE slug = ?');
-    const insertReview = db.prepare(`
-      INSERT INTO reviews (product_id, user_id, author_name, rating, title, comment, verified_purchase)
-      VALUES (?, NULL, ?, ?, ?, ?, ?)
-    `);
-
-    for (const r of INITIAL_REVIEWS) {
-      const row = findProdId.get(r.product_slug);
-      if (row) {
-        insertReview.run(
-          row.id,
-          r.author_name,
-          r.rating,
-          r.title,
-          r.comment,
-          r.verified_purchase
-        );
+      if ((catCount?.count || 0) === 0) {
+        for (const cat of CATEGORIES) {
+          await client.query(
+            `INSERT INTO categories (slug, name, description, image_url, display_order)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (slug) DO NOTHING`,
+            [cat.slug, cat.name, cat.description, cat.image_url, cat.display_order]
+          );
+        }
       }
-    }
-  }
 
-  // Seed a demo member account only if users table is empty
-  const existingUsers = db
-    .prepare('SELECT COUNT(*) AS count FROM users')
-    .get();
-  if (existingUsers.count === 0) {
-    const demoPasswordHash = bcrypt.hashSync('ElareGlow!2026', env.bcryptRounds);
-    const res = db
-      .prepare(
-        'INSERT INTO users (full_name, email, password_hash, phone, role) VALUES (?, ?, ?, ?, ?)'
-      )
-      .run(
-        'Claire Laurent',
-        'claire@elarebeauty.com',
-        demoPasswordHash,
-        '+1 (555) 234-8910',
-        'customer'
+      const prodCount = await queryOne(
+        'SELECT COUNT(*)::int AS count FROM products',
+        [],
+        client
       );
-
-    db.prepare(`
-      INSERT INTO addresses (
-        user_id, label, recipient_name, phone, street_address, barangay,
-        city, province, postal_code, country, is_default
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-    `).run(
-      res.lastInsertRowid,
-      'Home',
-      'Claire Laurent',
-      '+1 (555) 234-8910',
-      '142 Rosewater Avenue, Apt 4B',
-      'SoHo District',
-      'New York',
-      'NY',
-      '10012',
-      'United States'
-    );
-
-    db.prepare(
-      'INSERT INTO notifications (user_id, type, title, message, link_url) VALUES (?, ?, ?, ?, ?)'
-    ).run(
-      res.lastInsertRowid,
-      'account',
-      'Welcome to Maison Elaré',
-      'Explore our Rose Collection, save your favorite essentials, and track your orders in one place.',
-      '/shop'
-    );
-  }
-
-  // Seed provisioned Elaré Administrator RBAC staff accounts idempotently (never public signup)
-  const ADMIN_STAFF_SEED = [
-    ['Gela Andrade', 'admin@elarebeauty.com', 'AdminElare!2026', '+63 917 550 0101', 'super_admin'],
-    ['Airich Indaya', 'inventory@elarebeauty.com', 'InventoryElare!2026', '+63 917 550 0102', 'inventory_manager'],
-    ['Sofia Mendoza', 'orders@elarebeauty.com', 'OrdersElare!2026', '+63 917 550 0103', 'order_manager'],
-    ['Chloe Santos', 'content@elarebeauty.com', 'ContentElare!2026', '+63 917 550 0104', 'content_manager'],
-    ['Ezon Busano', 'support@elarebeauty.com', 'SupportElare!2026', '+63 917 550 0105', 'support_staff'],
-  ];
-
-  const LEGACY_ADMIN_RENAMES = {
-    'admin@elarebeauty.com': { from: 'Camille Vance', to: 'Gela Andrade' },
-    'inventory@elarebeauty.com': { from: 'Marco Reyes', to: 'Airich Indaya' },
-    'support@elarebeauty.com': { from: 'Hannah Cruz', to: 'Ezon Busano' },
-  };
-
-  const findAdminByEmail = db.prepare('SELECT id, full_name FROM users WHERE email = ?');
-  const insertAdminUser = db.prepare(
-    "INSERT INTO users (full_name, email, password_hash, phone, role, account_status) VALUES (?, ?, ?, ?, ?, 'active')"
+      if ((prodCount?.count || 0) === 0) {
+        for (const p of PRODUCTS) {
+          await client.query(
+            `INSERT INTO products (
+              slug, name, category_slug, short_description, full_description,
+              ingredients, how_to_use, shade_or_size, price, original_price,
+              discount_percent, rating, review_count, stock, image_url, gallery_urls,
+              is_featured, is_bestseller, is_new_arrival
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+            ON CONFLICT (slug) DO NOTHING`,
+            [
+              p.slug,
+              p.name,
+              p.category_slug,
+              p.short_description,
+              p.full_description,
+              p.ingredients,
+              p.how_to_use,
+              p.shade_or_size,
+              p.price,
+              p.original_price,
+              p.discount_percent,
+              p.rating,
+              p.review_count,
+              p.stock,
+              p.image_url,
+              JSON.stringify([p.image_url]),
+              p.is_featured,
+              p.is_bestseller,
+              p.is_new_arrival,
+            ]
+          );
+        }
+      }
+    },
+    { executor: pool }
   );
-  const renameAdminUser = db.prepare("UPDATE users SET full_name = ?, updated_at = datetime('now') WHERE id = ?");
 
-  for (const [fullName, email, plainPw, phone, role] of ADMIN_STAFF_SEED) {
-    const existingAdmin = findAdminByEmail.get(email);
-    if (!existingAdmin) {
-      const hash = bcrypt.hashSync(plainPw, env.bcryptRounds);
-      insertAdminUser.run(fullName, email, hash, phone, role);
-    } else {
-      const legacy = LEGACY_ADMIN_RENAMES[email];
-      if (legacy && existingAdmin.full_name === legacy.from) {
-        renameAdminUser.run(legacy.to, existingAdmin.id);
-        db.prepare('UPDATE stock_movements SET admin_name = ? WHERE admin_id = ? AND admin_name = ?').run(
-          legacy.to,
-          existingAdmin.id,
-          legacy.from
-        );
-        db.prepare('UPDATE audit_logs SET admin_name = ? WHERE admin_id = ? AND admin_name = ?').run(
-          legacy.to,
-          existingAdmin.id,
-          legacy.from
-        );
-      }
-    }
-  }
-
-  return db;
+  // Re-run idempotent migrations/variants/swatches/media registration once products exist
+  await ensurePgSchemaAndMigrations(pool);
+  return pool;
 }
 
 const isDirectRun =
   process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isDirectRun) {
-  initializeDatabase();
-  console.log('Elaré SQLite database initialized and seeded successfully.');
+  try {
+    await initializeDatabase();
+    console.log('Elaré PostgreSQL database initialized and seeded successfully.');
+  } catch (err) {
+    console.error('[Elaré DB Init Error]', err.message);
+    process.exitCode = 1;
+  } finally {
+    await closePool();
+  }
 }

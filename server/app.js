@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import helmet from 'helmet';
 import { env } from './config/env.js';
+import { checkDbHealth } from './config/db.js';
 import { initializeDatabase } from './config/initDb.js';
 import { attachUser, requireCsrf } from './middleware/authMiddleware.js';
 import { attachAdmin } from './middleware/adminMiddleware.js';
@@ -16,9 +17,9 @@ import orderRoutes from './routes/orderRoutes.js';
 import accountRoutes from './routes/accountRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 
-export function createApp({ skipDbInit = false } = {}) {
+export async function createApp({ skipDbInit = false, pool = null } = {}) {
   if (!skipDbInit) {
-    initializeDatabase();
+    await initializeDatabase(pool);
   }
 
   const app = express();
@@ -32,7 +33,7 @@ export function createApp({ skipDbInit = false } = {}) {
               defaultSrc: ["'self'"],
               styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
               fontSrc: ["'self'", 'https://fonts.gstatic.com'],
-              imgSrc: ["'self'", 'data:'],
+              imgSrc: ["'self'", 'data:', 'https://res.cloudinary.com'],
               scriptSrc: ["'self'"],
               connectSrc: ["'self'"],
             },
@@ -56,8 +57,13 @@ export function createApp({ skipDbInit = false } = {}) {
   app.use('/api', attachAdmin);
   app.use('/api', requireCsrf);
 
-  app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok', brand: 'Elaré' });
+  app.get('/api/health', async (req, res) => {
+    try {
+      const ok = await checkDbHealth(pool);
+      return res.json({ status: ok ? 'ok' : 'degraded', brand: 'Elaré', database: 'postgresql' });
+    } catch {
+      return res.status(503).json({ status: 'degraded', brand: 'Elaré', database: 'unavailable' });
+    }
   });
 
   app.use('/api/auth', authRoutes);
@@ -84,6 +90,16 @@ export function createApp({ skipDbInit = false } = {}) {
   app.use((err, req, res, next) => {
     if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
       return res.status(400).json({ error: 'Malformed JSON request body.' });
+    }
+    if (
+      err &&
+      Number.isInteger(err.statusCode) &&
+      ((err.statusCode >= 400 && err.statusCode < 500) || err.expose === true)
+    ) {
+      return res.status(err.statusCode).json({
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+      });
     }
     console.error('[Elaré Server Error]', err);
     return res.status(500).json({ error: 'An unexpected server error occurred.' });

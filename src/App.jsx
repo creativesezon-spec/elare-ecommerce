@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { MotionConfig } from 'framer-motion';
 import {
   BrowserRouter,
@@ -13,51 +13,67 @@ import { AdminAuthProvider, useAdminAuth } from './context/AdminAuthContext';
 import { SiteConfigProvider } from './context/SiteConfigContext';
 import { CartProvider } from './context/CartContext';
 import { ToastProvider } from './context/ToastContext';
+import { ADMIN_ROUTE_PERMISSIONS } from './config/adminPermissions';
 import MainLayout from './layouts/MainLayout/MainLayout';
 import AuthLayout from './layouts/AuthLayout/AuthLayout';
-import AdminLayout from './layouts/AdminLayout/AdminLayout';
 import ProtectedRoute from './components/ProtectedRoute/ProtectedRoute';
-import AdminLogin from './pages/admin/AdminLogin';
-import Dashboard from './pages/admin/Dashboard';
-import Products from './pages/admin/Products';
-import ProductForm from './pages/admin/ProductForm';
-import Inventory from './pages/admin/Inventory';
-import StockMovements from './pages/admin/StockMovements';
-import Orders from './pages/admin/Orders';
-import OrderDetailAdmin from './pages/admin/OrderDetailAdmin';
-import Payments from './pages/admin/Payments';
-import Customers from './pages/admin/Customers';
-import WebsiteCms from './pages/admin/WebsiteCms';
-import Promotions from './pages/admin/Promotions';
-import ReviewsAdmin from './pages/admin/ReviewsAdmin';
-import SupportAdmin from './pages/admin/SupportAdmin';
-import ReportsAdmin from './pages/admin/ReportsAdmin';
-import StaffAdmin from './pages/admin/StaffAdmin';
-import AuditLogs from './pages/admin/AuditLogs';
-import SettingsAdmin from './pages/admin/SettingsAdmin';
 import Home from './pages/Home/Home';
-import CustomerHome from './pages/customer/CustomerHome';
-import Shop from './pages/Shop/Shop';
-import Categories from './pages/Categories/Categories';
-import ProductDetails from './pages/ProductDetails/ProductDetails';
-import AuthPanel from './pages/Login/AuthPanel';
-import ResetPassword from './pages/ResetPassword/ResetPassword';
-import Cart from './pages/Cart/Cart';
-import Checkout from './pages/Checkout/Checkout';
-import Account from './pages/Account/Account';
-import About from './pages/About/About';
-import Contact from './pages/Contact/Contact';
-import Wishlist from './pages/customer/Wishlist';
-import MyOrders from './pages/customer/MyOrders';
-import OrderDetails from './pages/customer/OrderDetails';
-import OrderTracking from './pages/customer/OrderTracking';
-import MyAddresses from './pages/customer/MyAddresses';
-import AccountSettings from './pages/customer/AccountSettings';
-import MyReviews from './pages/customer/MyReviews';
-import Notifications from './pages/customer/Notifications';
-import HelpCenter from './pages/customer/HelpCenter';
-import PolicyPage from './pages/customer/PolicyPage';
 import { recordNavLocation } from './utils/navigationContext';
+
+// Lazy-loaded storefront & customer routes
+const CustomerHome = lazy(() => import('./pages/customer/CustomerHome'));
+const Shop = lazy(() => import('./pages/Shop/Shop'));
+const Categories = lazy(() => import('./pages/Categories/Categories'));
+const ProductDetails = lazy(() => import('./pages/ProductDetails/ProductDetails'));
+const AuthPanel = lazy(() => import('./pages/Login/AuthPanel'));
+const ResetPassword = lazy(() => import('./pages/ResetPassword/ResetPassword'));
+const Cart = lazy(() => import('./pages/Cart/Cart'));
+const Checkout = lazy(() => import('./pages/Checkout/Checkout'));
+const Account = lazy(() => import('./pages/Account/Account'));
+const About = lazy(() => import('./pages/About/About'));
+const Contact = lazy(() => import('./pages/Contact/Contact'));
+const Wishlist = lazy(() => import('./pages/customer/Wishlist'));
+const MyOrders = lazy(() => import('./pages/customer/MyOrders'));
+const OrderDetails = lazy(() => import('./pages/customer/OrderDetails'));
+const OrderTracking = lazy(() => import('./pages/customer/OrderTracking'));
+const MyAddresses = lazy(() => import('./pages/customer/MyAddresses'));
+const AccountSettings = lazy(() => import('./pages/customer/AccountSettings'));
+const MyReviews = lazy(() => import('./pages/customer/MyReviews'));
+const Notifications = lazy(() => import('./pages/customer/Notifications'));
+const HelpCenter = lazy(() => import('./pages/customer/HelpCenter'));
+const PolicyPage = lazy(() => import('./pages/customer/PolicyPage'));
+
+// Lazy-loaded administrator portal routes
+const AdminLayout = lazy(() => import('./layouts/AdminLayout/AdminLayout'));
+const AdminLogin = lazy(() => import('./pages/admin/AdminLogin'));
+const Dashboard = lazy(() => import('./pages/admin/Dashboard'));
+const Products = lazy(() => import('./pages/admin/Products'));
+const ProductForm = lazy(() => import('./pages/admin/ProductForm'));
+const Inventory = lazy(() => import('./pages/admin/Inventory'));
+const StockMovements = lazy(() => import('./pages/admin/StockMovements'));
+const Orders = lazy(() => import('./pages/admin/Orders'));
+const OrderDetailAdmin = lazy(() => import('./pages/admin/OrderDetailAdmin'));
+const Payments = lazy(() => import('./pages/admin/Payments'));
+const Customers = lazy(() => import('./pages/admin/Customers'));
+const WebsiteCms = lazy(() => import('./pages/admin/WebsiteCms'));
+const Promotions = lazy(() => import('./pages/admin/Promotions'));
+const ReviewsAdmin = lazy(() => import('./pages/admin/ReviewsAdmin'));
+const SupportAdmin = lazy(() => import('./pages/admin/SupportAdmin'));
+const ReportsAdmin = lazy(() => import('./pages/admin/ReportsAdmin'));
+const StaffAdmin = lazy(() => import('./pages/admin/StaffAdmin'));
+const AuditLogs = lazy(() => import('./pages/admin/AuditLogs'));
+const SettingsAdmin = lazy(() => import('./pages/admin/SettingsAdmin'));
+
+function RouteLoadingFallback() {
+  return (
+    <div className="container section" style={{ textAlign: 'center' }}>
+      <div
+        className="skeleton-shimmer"
+        style={{ height: 320, borderRadius: 'var(--radius-xl)' }}
+      />
+    </div>
+  );
+}
 
 function ScrollToTop() {
   const { pathname, search } = useLocation();
@@ -134,310 +150,310 @@ export default function App() {
               <AdminAuthProvider>
                 <CartProvider>
                   <ScrollToTop />
-                  <Routes>
-                <Route element={<MainLayout />}>
-                  <Route path="/" element={<AuthAwareHome />} />
-                  <Route path="/shop" element={<Shop />} />
-                  <Route path="/categories" element={<Categories />} />
-                  <Route path="/product/:slug" element={<ProductDetails />} />
-                  <Route path="/cart" element={<Cart />} />
-                  <Route path="/about" element={<About />} />
-                  <Route path="/contact" element={<Contact />} />
-                  <Route path="/privacy" element={<PolicyPage mode="privacy" />} />
-                  <Route path="/terms" element={<PolicyPage mode="terms" />} />
+                  <Suspense fallback={<RouteLoadingFallback />}>
+                    <Routes>
+                      <Route element={<MainLayout />}>
+                        <Route path="/" element={<AuthAwareHome />} />
+                        <Route path="/shop" element={<Shop />} />
+                        <Route path="/categories" element={<Categories />} />
+                        <Route path="/product/:slug" element={<ProductDetails />} />
+                        <Route path="/cart" element={<Cart />} />
+                        <Route path="/about" element={<About />} />
+                        <Route path="/contact" element={<Contact />} />
+                        <Route path="/privacy" element={<PolicyPage mode="privacy" />} />
+                        <Route path="/terms" element={<PolicyPage mode="terms" />} />
 
-                  {/* Protected Customer Routes */}
-                  <Route
-                    path="/checkout"
-                    element={
-                      <ProtectedRoute>
-                        <Checkout />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/account"
-                    element={
-                      <ProtectedRoute>
-                        <Account />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/wishlist"
-                    element={
-                      <ProtectedRoute>
-                        <Wishlist />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/orders"
-                    element={
-                      <ProtectedRoute>
-                        <MyOrders />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/orders/:orderNumber"
-                    element={
-                      <ProtectedRoute>
-                        <OrderDetails />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/tracking"
-                    element={
-                      <ProtectedRoute>
-                        <OrderTracking />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/addresses"
-                    element={
-                      <ProtectedRoute>
-                        <MyAddresses />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/settings"
-                    element={
-                      <ProtectedRoute>
-                        <AccountSettings />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/reviews"
-                    element={
-                      <ProtectedRoute>
-                        <MyReviews />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/notifications"
-                    element={
-                      <ProtectedRoute>
-                        <Notifications />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/help"
-                    element={
-                      <ProtectedRoute>
-                        <HelpCenter />
-                      </ProtectedRoute>
-                    }
-                  />
-                </Route>
+                        {/* Protected Customer Routes */}
+                        <Route
+                          path="/checkout"
+                          element={
+                            <ProtectedRoute>
+                              <Checkout />
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/account"
+                          element={
+                            <ProtectedRoute>
+                              <Account />
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/wishlist"
+                          element={
+                            <ProtectedRoute>
+                              <Wishlist />
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/orders"
+                          element={
+                            <ProtectedRoute>
+                              <MyOrders />
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/orders/:orderNumber"
+                          element={
+                            <ProtectedRoute>
+                              <OrderDetails />
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/tracking"
+                          element={
+                            <ProtectedRoute>
+                              <OrderTracking />
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/addresses"
+                          element={
+                            <ProtectedRoute>
+                              <MyAddresses />
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/settings"
+                          element={
+                            <ProtectedRoute>
+                              <AccountSettings />
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/reviews"
+                          element={
+                            <ProtectedRoute>
+                              <MyReviews />
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/notifications"
+                          element={
+                            <ProtectedRoute>
+                              <Notifications />
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/help"
+                          element={
+                            <ProtectedRoute>
+                              <HelpCenter />
+                            </ProtectedRoute>
+                          }
+                        />
+                      </Route>
 
-                <Route element={<AuthPortalShell />}>
-                  <Route path="/login" element={null} />
-                  <Route path="/register" element={null} />
-                </Route>
+                      <Route element={<AuthPortalShell />}>
+                        <Route path="/login" element={null} />
+                        <Route path="/register" element={null} />
+                      </Route>
 
-                <Route path="/reset-password" element={<ResetPassword />} />
+                      <Route path="/reset-password" element={<ResetPassword />} />
 
-                {/* Isolated Elaré Administrator Portal */}
-                <Route path="/admin/login" element={<AdminLogin />} />
-                <Route path="/admin" element={<AdminLayout />}>
-                  <Route index element={<Navigate to="/admin/dashboard" replace />} />
-                  <Route
-                    path="dashboard"
-                    element={
-                      <AdminPermGuard perm="dashboard.view">
-                        <Dashboard />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="analytics"
-                    element={
-                      <AdminPermGuard perm="dashboard.view">
-                        <Dashboard analyticsOnly />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="products"
-                    element={
-                      <AdminPermGuard perm="products.read">
-                        <Products />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="products/new"
-                    element={
-                      <AdminPermGuard perm="products.write">
-                        <ProductForm />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="products/:id/edit"
-                    element={
-                      <AdminPermGuard perm="products.write">
-                        <ProductForm />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="inventory"
-                    element={
-                      <AdminPermGuard perm="inventory.read">
-                        <Inventory />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="stock-movements"
-                    element={
-                      <AdminPermGuard perm="inventory.read">
-                        <StockMovements />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="orders"
-                    element={
-                      <AdminPermGuard perm="orders.read">
-                        <Orders />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="orders/:orderNumber"
-                    element={
-                      <AdminPermGuard perm="orders.read">
-                        <OrderDetailAdmin />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="payments"
-                    element={
-                      <AdminPermGuard perm="payments.read">
-                        <Payments />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="customers"
-                    element={
-                      <AdminPermGuard perm="customers.read">
-                        <Customers />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="content"
-                    element={
-                      <AdminPermGuard perm="cms.read">
-                        <WebsiteCms initialTab="content" />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="atelier"
-                    element={
-                      <AdminPermGuard perm="cms.read">
-                        <WebsiteCms initialTab="atelier" />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="categories"
-                    element={
-                      <AdminPermGuard perm={['cms.read', 'categories.write']}>
-                        <WebsiteCms initialTab="categories" />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="collections"
-                    element={
-                      <AdminPermGuard perm={['cms.read', 'collections.write']}>
-                        <WebsiteCms initialTab="collections" />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="media"
-                    element={
-                      <AdminPermGuard perm="media.read">
-                        <WebsiteCms initialTab="media" />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="promotions"
-                    element={
-                      <AdminPermGuard perm="promotions.read">
-                        <Promotions />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="reviews"
-                    element={
-                      <AdminPermGuard perm="reviews.read">
-                        <ReviewsAdmin />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="support"
-                    element={
-                      <AdminPermGuard perm="support.read">
-                        <SupportAdmin />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="reports"
-                    element={
-                      <AdminPermGuard
-                        perm={['reports.sales', 'reports.inventory', 'reports.orders', 'reports.customers']}
-                      >
-                        <ReportsAdmin />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="staff"
-                    element={
-                      <AdminPermGuard perm="staff.read">
-                        <StaffAdmin />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="audit-logs"
-                    element={
-                      <AdminPermGuard perm="audit.read">
-                        <AuditLogs />
-                      </AdminPermGuard>
-                    }
-                  />
-                  <Route
-                    path="settings"
-                    element={
-                      <AdminPermGuard perm="settings.read">
-                        <SettingsAdmin />
-                      </AdminPermGuard>
-                    }
-                  />
-                </Route>
+                      {/* Isolated Elaré Administrator Portal */}
+                      <Route path="/admin/login" element={<AdminLogin />} />
+                      <Route path="/admin" element={<AdminLayout />}>
+                        <Route index element={<Navigate to="/admin/dashboard" replace />} />
+                        <Route
+                          path="dashboard"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.dashboard}>
+                              <Dashboard />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="analytics"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.analytics}>
+                              <Dashboard analyticsOnly />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="products"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.products}>
+                              <Products />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="products/new"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.productsWrite}>
+                              <ProductForm />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="products/:id/edit"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.productsWrite}>
+                              <ProductForm />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="inventory"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.inventory}>
+                              <Inventory />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="stock-movements"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.stockMovements}>
+                              <StockMovements />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="orders"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.orders}>
+                              <Orders />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="orders/:orderNumber"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.orders}>
+                              <OrderDetailAdmin />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="payments"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.payments}>
+                              <Payments />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="customers"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.customers}>
+                              <Customers />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="content"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.cms}>
+                              <WebsiteCms initialTab="content" />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="atelier"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.cms}>
+                              <WebsiteCms initialTab="atelier" />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="categories"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.categories}>
+                              <WebsiteCms initialTab="categories" />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="collections"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.collections}>
+                              <WebsiteCms initialTab="collections" />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="media"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.media}>
+                              <WebsiteCms initialTab="media" />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="promotions"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.promotions}>
+                              <Promotions />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="reviews"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.reviews}>
+                              <ReviewsAdmin />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="support"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.support}>
+                              <SupportAdmin />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="reports"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.reports}>
+                              <ReportsAdmin />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="staff"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.staff}>
+                              <StaffAdmin />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="audit-logs"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.auditLogs}>
+                              <AuditLogs />
+                            </AdminPermGuard>
+                          }
+                        />
+                        <Route
+                          path="settings"
+                          element={
+                            <AdminPermGuard perm={ADMIN_ROUTE_PERMISSIONS.settings}>
+                              <SettingsAdmin />
+                            </AdminPermGuard>
+                          }
+                        />
+                      </Route>
 
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
+                      <Route path="*" element={<Navigate to="/" replace />} />
+                    </Routes>
+                  </Suspense>
                 </CartProvider>
               </AdminAuthProvider>
             </AuthProvider>

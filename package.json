@@ -4,14 +4,19 @@
   "private": true,
   "type": "module",
   "description": "Elaré — Premium Cosmetics E-Commerce Website with Glassmorphism Authentication and Progressive Security",
+  "engines": {
+    "node": ">=22.16.0 <23.0.0 || >=24.0.0 <25.0.0"
+  },
   "scripts": {
-    "dev": "concurrently -n \"SERVER,CLIENT\" -c \"magenta,pink\" \"node server/server.js\" \"vite\"",
-    "dev:server": "node --watch server/server.js",
+    "dev": "concurrently -n \"SERVER,CLIENT\" -c \"magenta,pink\" \"node server/scripts/runWithPreviewEnv.js node server/server.js\" \"vite\"",
+    "dev:server": "node server/scripts/runWithPreviewEnv.js node --watch server/server.js",
     "dev:client": "vite",
     "build": "vite build",
     "preview": "vite preview",
     "start": "node server/server.js",
     "db:init": "node server/config/initDb.js",
+    "db:migrate": "node server/scripts/migrateSqliteToPostgres.js",
+    "admin:provision": "node server/scripts/provisionSuperAdmin.js",
     "test:security": "node server/tests/security.test.js"
   },
   "dependencies": {
@@ -23,6 +28,7 @@
     "framer-motion": "^15.0.0",
     "helmet": "^8.0.0",
     "lucide-react": "^0.475.0",
+    "pg": "^8.23.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.1.5"

@@ -20,6 +20,8 @@ export default function WebsiteCms({ initialTab = 'content' }) {
   const [collections, setCollections] = useState([]);
   const [products, setProducts] = useState([]);
   const [media, setMedia] = useState([]);
+  const [cloudinaryConfigured, setCloudinaryConfigured] = useState(true);
+  const [mediaError, setMediaError] = useState('');
   const [busy, setBusy] = useState(false);
 
   const [newCat, setNewCat] = useState({
@@ -51,6 +53,9 @@ export default function WebsiteCms({ initialTab = 'content' }) {
       setCollections(colRes.collections || []);
       setProducts(prodRes.products || []);
       setMedia(mediaRes.media || []);
+      if (typeof mediaRes.cloudinaryConfigured === 'boolean') {
+        setCloudinaryConfigured(mediaRes.cloudinaryConfigured);
+      }
     } catch (err) {
       showToast(err.message || 'Could not load CMS workspace.', 'error');
     }
@@ -90,13 +95,24 @@ export default function WebsiteCms({ initialTab = 'content' }) {
   };
 
   const handleMediaUpload = async (e) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
+    setMediaError('');
     if (file.size > 2.5 * 1024 * 1024) {
-      showToast('Please select an image under 2.5 MB.', 'error');
+      const msg = 'Please select an image under 2.5 MB.';
+      setMediaError(msg);
+      showToast(msg, 'error');
+      inputEl.value = '';
       return;
     }
     const reader = new FileReader();
+    reader.onerror = () => {
+      const msg = `Could not read ${file.name}. Please choose another image file.`;
+      setMediaError(msg);
+      showToast(msg, 'error');
+      inputEl.value = '';
+    };
     reader.onload = async () => {
       try {
         const res = await adminService.uploadMedia({
@@ -105,9 +121,14 @@ export default function WebsiteCms({ initialTab = 'content' }) {
           folder: 'uploads',
         });
         setMedia(res.media || []);
+        setMediaError('');
         showToast(`${file.name} uploaded securely to Media Library.`, 'success');
       } catch (err) {
-        showToast(err.message || 'Media upload failed.', 'error');
+        const msg = err.message || 'Media upload failed.';
+        setMediaError(msg);
+        showToast(msg, 'error');
+      } finally {
+        inputEl.value = '';
       }
     };
     reader.readAsDataURL(file);
@@ -561,6 +582,53 @@ export default function WebsiteCms({ initialTab = 'content' }) {
 
       {tab === 'media' && (
         <div style={{ display: 'grid', gap: 16 }}>
+          {!cloudinaryConfigured && (
+            <div
+              role="alert"
+              style={{
+                padding: '12px 14px',
+                borderRadius: 'var(--radius-sm)',
+                background: '#fff4f6',
+                border: '1px solid #e7b5c3',
+                color: '#813a54',
+                fontSize: '0.84rem',
+              }}
+            >
+              <strong>Cloudinary storage is not configured.</strong> Set{' '}
+              <code>CLOUDINARY_CLOUD_NAME</code>, <code>CLOUDINARY_API_KEY</code>, and{' '}
+              <code>CLOUDINARY_API_SECRET</code> in your server environment variables before uploading
+              or deleting remote cloud media.
+            </div>
+          )}
+
+          {mediaError && (
+            <div
+              role="alert"
+              style={{
+                padding: '12px 14px',
+                borderRadius: 'var(--radius-sm)',
+                background: '#fff0f2',
+                border: '1px solid #d97a93',
+                color: '#7a223d',
+                fontSize: '0.84rem',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 12,
+              }}
+            >
+              <span>{mediaError}</span>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ padding: '4px 10px', fontSize: '0.76rem' }}
+                onClick={() => setMediaError('')}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {hasPermission('media.write') && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: 14, background: '#fff9fb', borderRadius: 'var(--radius-sm)', border: '1px dashed var(--color-card-border)' }}>
               <Upload size={18} color="var(--color-deep-rose)" />
@@ -584,15 +652,22 @@ export default function WebsiteCms({ initialTab = 'content' }) {
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
                     <span className="status-pill status-pill--neutral">{m.folder}</span>
-                    {m.url.startsWith('/images/uploads/') && hasPermission('media.write') && (
+                    {(m.url.startsWith('/images/uploads/') || m.url.startsWith('https://res.cloudinary.com/')) && hasPermission('media.write') && (
                       <button
                         type="button"
                         className="icon-btn"
                         style={{ width: 26, height: 26 }}
                         onClick={async () => {
-                          const res = await adminService.deleteMedia(m.id);
-                          setMedia(res.media || []);
-                          showToast('Media removed.', 'info');
+                          setMediaError('');
+                          try {
+                            const res = await adminService.deleteMedia(m.id);
+                            setMedia(res.media || []);
+                            showToast('Media removed.', 'info');
+                          } catch (err) {
+                            const msg = err.message || 'Could not remove media.';
+                            setMediaError(msg);
+                            showToast(msg, 'error');
+                          }
                         }}
                         title="Delete uploaded file"
                       >

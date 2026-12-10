@@ -1,13 +1,32 @@
-export function listCategories(db, { includeInactive = false } = {}) {
-  const where = includeInactive ? '' : 'WHERE is_active = 1';
-  return db
-    .prepare(
-      `SELECT id, slug, name, description, image_url, display_order, is_active FROM categories ${where} ORDER BY display_order ASC`
-    )
-    .all();
+import { query, queryAll, queryOne, withTransaction } from '../config/db.js';
+import { toIsoStringOrNull } from '../services/securityService.js';
+import {
+  applyDiscountToCents,
+  centsToFixed,
+  centsToNumber,
+  computeDiscountPercent,
+  parseMoneyNumber,
+  parseNullableMoneyNumber,
+  parseRatingNumber,
+  toCents,
+} from '../utils/money.js';
+
+export async function listCategories(db, { includeInactive = false } = {}) {
+  const where = includeInactive ? '' : 'WHERE is_active = TRUE';
+  const rows = await queryAll(
+    `SELECT id, slug, name, description, image_url, display_order, is_active
+     FROM categories ${where}
+     ORDER BY display_order ASC, id ASC`,
+    [],
+    db
+  );
+  return rows.map((c) => ({
+    ...c,
+    is_active: Boolean(c.is_active),
+  }));
 }
 
-export function listProducts(
+export async function listProducts(
   db,
   {
     category,
@@ -24,67 +43,67 @@ export function listProducts(
 ) {
   const clauses = [];
   const params = [];
+  const addParam = (val) => {
+    params.push(val);
+    return `$${params.length}`;
+  };
 
   if (!includeUnpublished) {
     clauses.push("p.status IN ('active', 'out_of_stock')");
-    clauses.push('c.is_active = 1');
+    clauses.push('c.is_active = TRUE');
   }
 
   if (category && category !== 'all') {
-    clauses.push('p.category_slug = ?');
-    params.push(category);
+    clauses.push(`p.category_slug = ${addParam(category)}`);
   }
 
   if (collection) {
-    const colProducts = db
-      .prepare(`
-        SELECT cp.product_id
-        FROM collection_products cp
-        JOIN collections col ON col.id = cp.collection_id
-        WHERE col.slug = ? AND col.is_active = 1
-      `)
-      .all(collection);
+    const colProducts = await queryAll(
+      `SELECT cp.product_id
+       FROM collection_products cp
+       JOIN collections col ON col.id = cp.collection_id
+       WHERE col.slug = $1 AND col.is_active = TRUE`,
+      [collection],
+      db
+    );
     if (colProducts.length > 0) {
-      const ids = colProducts.map((r) => r.product_id);
-      clauses.push(`p.id IN (${ids.map(() => '?').join(',')})`);
-      params.push(...ids);
+      const ids = colProducts.map((r) => Number(r.product_id));
+      clauses.push(`p.id = ANY(${addParam(ids)}::int[])`);
     } else if (collection === 'rose-collection') {
-      clauses.push('p.is_featured = 1');
+      clauses.push('p.is_featured = TRUE');
     } else if (collection === 'everyday-elegance') {
       clauses.push("p.category_slug IN ('face-makeup', 'lip-products', 'eye-makeup')");
     } else if (collection === 'skincare-ritual') {
       clauses.push("p.category_slug IN ('skincare', 'beauty-essentials')");
     } else if (collection === 'beauty-edit') {
-      clauses.push('(p.is_bestseller = 1 OR p.is_new_arrival = 1)');
+      clauses.push('(p.is_bestseller = TRUE OR p.is_new_arrival = TRUE)');
     }
   }
 
   if (search) {
     const q = `%${search.trim()}%`;
+    const pRef = addParam(q);
     clauses.push(
-      '(p.name LIKE ? OR p.short_description LIKE ? OR p.full_description LIKE ? OR c.name LIKE ? OR p.shade_or_size LIKE ?)'
+      `(p.name ILIKE ${pRef} OR p.short_description ILIKE ${pRef} OR p.full_description ILIKE ${pRef} OR c.name ILIKE ${pRef} OR p.shade_or_size ILIKE ${pRef})`
     );
-    params.push(q, q, q, q, q);
   }
 
   if (featured) {
-    clauses.push('p.is_featured = 1');
+    clauses.push('p.is_featured = TRUE');
   }
   if (bestseller) {
-    clauses.push('p.is_bestseller = 1');
+    clauses.push('p.is_bestseller = TRUE');
   }
   if (newArrival) {
-    clauses.push('p.is_new_arrival = 1');
+    clauses.push('p.is_new_arrival = TRUE');
   }
 
   if (minPrice !== undefined && Number.isFinite(Number(minPrice))) {
-    clauses.push('p.price >= ?');
-    params.push(Number(minPrice));
+    clauses.push(`p.price >= ${addParam(centsToFixed(toCents(minPrice)))}`);
   }
 
   if (maxPrice !== undefined && Number.isFinite(Number(maxPrice))) {
-    clauses.push('p.price <= ?');
-    params.push(Number(maxPrice));
+    clauses.push(`p.price <= ${addParam(centsToFixed(toCents(maxPrice)))}`);
   }
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -95,53 +114,62 @@ export function listProducts(
   else if (sort === 'rating') orderSql = 'ORDER BY p.rating DESC, p.review_count DESC';
   else if (sort === 'newest') orderSql = 'ORDER BY p.is_new_arrival DESC, p.id DESC';
   else if (sort === 'relevance' && search) {
-    orderSql = 'ORDER BY (CASE WHEN p.name LIKE ? THEN 0 ELSE 1 END), p.is_featured DESC';
-    params.push(`%${search.trim()}%`);
+    const relRef = addParam(`%${search.trim()}%`);
+    orderSql = `ORDER BY (CASE WHEN p.name ILIKE ${relRef} THEN 0 ELSE 1 END), p.is_featured DESC`;
   }
 
-  const rows = db
-    .prepare(`
-      SELECT p.*, c.name AS category_name
-      FROM products p
-      JOIN categories c ON c.slug = p.category_slug
-      ${whereSql}
-      ${orderSql}
-    `)
-    .all(...params);
+  const rows = await queryAll(
+    `SELECT p.*, c.name AS category_name
+     FROM products p
+     JOIN categories c ON c.slug = p.category_slug
+     ${whereSql}
+     ${orderSql}`,
+    params,
+    db
+  );
 
-  const enriched = attachImagesToProducts(db, rows.map(formatProductRow), {
+  const enriched = await attachImagesToProducts(db, rows.map(formatProductRow), {
     includeInactiveVariants: includeUnpublished,
   });
   return includeUnpublished ? enriched : applyActivePromotions(db, enriched);
 }
 
-export function findProductBySlugOrId(db, slugOrId, { includeUnpublished = false } = {}) {
+export async function findProductBySlugOrId(
+  db,
+  slugOrId,
+  { includeUnpublished = false } = {}
+) {
   const isNumeric = /^\d+$/.test(String(slugOrId));
-  const statusClause = includeUnpublished ? '' : "AND p.status IN ('active', 'out_of_stock') AND c.is_active = 1";
-  const row = db
-    .prepare(`
-      SELECT p.*, c.name AS category_name
-      FROM products p
-      JOIN categories c ON c.slug = p.category_slug
-      WHERE ${isNumeric ? 'p.id = ?' : 'p.slug = ?'} ${statusClause}
-    `)
-    .get(isNumeric ? Number(slugOrId) : String(slugOrId));
+  const statusClause = includeUnpublished
+    ? ''
+    : "AND p.status IN ('active', 'out_of_stock') AND c.is_active = TRUE";
+
+  const row = await queryOne(
+    `SELECT p.*, c.name AS category_name
+     FROM products p
+     JOIN categories c ON c.slug = p.category_slug
+     WHERE ${isNumeric ? 'p.id = $1' : 'p.slug = $1'} ${statusClause}`,
+    [isNumeric ? Number(slugOrId) : String(slugOrId)],
+    db
+  );
 
   if (!row) return null;
 
-  const reviews = db
-    .prepare(`
-      SELECT id, user_id, author_name, rating, title, comment, verified_purchase, moderation_status, created_at
-      FROM reviews
-      WHERE product_id = ? AND moderation_status != 'hidden'
-      ORDER BY id DESC
-    `)
-    .all(row.id);
+  const reviews = await queryAll(
+    `SELECT id, user_id, author_name, rating, title, comment, verified_purchase, moderation_status, created_at
+     FROM reviews
+     WHERE product_id = $1 AND moderation_status != 'hidden'
+     ORDER BY id DESC`,
+    [row.id],
+    db
+  );
 
-  const withImages = attachImagesToProducts(db, [formatProductRow(row)], {
+  const withImages = await attachImagesToProducts(db, [formatProductRow(row)], {
     includeInactiveVariants: includeUnpublished,
   });
-  const [enriched] = includeUnpublished ? withImages : applyActivePromotions(db, withImages);
+  const [enriched] = includeUnpublished
+    ? withImages
+    : await applyActivePromotions(db, withImages);
 
   return {
     ...enriched,
@@ -149,61 +177,71 @@ export function findProductBySlugOrId(db, slugOrId, { includeUnpublished = false
       id: r.id,
       userId: r.user_id,
       authorName: r.author_name,
-      rating: r.rating,
+      rating: Number(r.rating),
       title: r.title,
       comment: r.comment,
       verifiedPurchase: Boolean(r.verified_purchase),
       moderationStatus: r.moderation_status || 'approved',
-      createdAt: r.created_at,
+      createdAt: toIsoStringOrNull(r.created_at),
     })),
   };
 }
 
-export function recalculateProductRating(db, productId) {
-  const stats = db
-    .prepare(
-      "SELECT COUNT(*) AS count, ROUND(AVG(rating), 1) AS avg_rating FROM reviews WHERE product_id = ? AND moderation_status != 'hidden'"
-    )
-    .get(productId);
+export async function recalculateProductRating(db, productId) {
+  const stats = await queryOne(
+    `SELECT COUNT(*)::int AS count, COALESCE(ROUND(AVG(rating)::numeric, 1), 0) AS avg_rating
+     FROM reviews
+     WHERE product_id = $1 AND moderation_status != 'hidden'`,
+    [productId],
+    db
+  );
 
-  db.prepare('UPDATE products SET rating = ?, review_count = ? WHERE id = ?').run(
-    stats.avg_rating || 0,
-    stats.count || 0,
-    productId
+  const avg = stats?.count > 0 ? parseRatingNumber(stats.avg_rating) : 0;
+  await query(
+    'UPDATE products SET rating = $1, review_count = $2 WHERE id = $3',
+    [avg.toFixed(1), stats?.count || 0, productId],
+    db
   );
 }
 
-export function addProductReview(
+export async function addProductReview(
   db,
   { productId, userId, authorName, rating, title, comment }
 ) {
-  const purchased = db
-    .prepare(`
-      SELECT 1 FROM orders o
-      JOIN order_items oi ON oi.order_id = o.id
-      WHERE o.user_id = ? AND oi.product_id = ? AND o.status != 'Cancelled'
-      LIMIT 1
-    `)
-    .get(userId, productId);
+  return withTransaction(
+    async (client) => {
+      const purchased = await queryOne(
+        `SELECT 1 AS found FROM orders o
+         JOIN order_items oi ON oi.order_id = o.id
+         WHERE o.user_id = $1 AND oi.product_id = $2 AND o.status != 'Cancelled'
+         LIMIT 1`,
+        [userId, productId],
+        client
+      );
 
-  db.prepare(`
-    INSERT INTO reviews (product_id, user_id, author_name, rating, title, comment, verified_purchase)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(productId, userId, authorName, rating, title, comment, purchased ? 1 : 0);
+      await query(
+        `INSERT INTO reviews (product_id, user_id, author_name, rating, title, comment, verified_purchase)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [productId, userId, authorName, rating, title, comment, Boolean(purchased)],
+        client
+      );
 
-  recalculateProductRating(db, productId);
+      await recalculateProductRating(client, productId);
+    },
+    { executor: db }
+  );
 }
 
-export function listUserReviews(db, userId) {
-  const rows = db
-    .prepare(`
-      SELECT r.*, p.name AS product_name, p.slug AS product_slug, p.image_url AS product_image
-      FROM reviews r
-      JOIN products p ON p.id = r.product_id
-      WHERE r.user_id = ?
-      ORDER BY r.id DESC
-    `)
-    .all(userId);
+export async function listUserReviews(db, userId) {
+  const rows = await queryAll(
+    `SELECT r.*, p.name AS product_name, p.slug AS product_slug, p.image_url AS product_image
+     FROM reviews r
+     JOIN products p ON p.id = r.product_id
+     WHERE r.user_id = $1
+     ORDER BY r.id DESC`,
+    [userId],
+    db
+  );
 
   return rows.map((r) => ({
     id: r.id,
@@ -212,189 +250,224 @@ export function listUserReviews(db, userId) {
     productSlug: r.product_slug,
     productImage: r.product_image,
     authorName: r.author_name,
-    rating: r.rating,
+    rating: Number(r.rating),
     title: r.title,
     comment: r.comment,
     verifiedPurchase: Boolean(r.verified_purchase),
-    createdAt: r.created_at,
+    createdAt: toIsoStringOrNull(r.created_at),
   }));
 }
 
-export function updateUserReview(db, { reviewId, userId, rating, title, comment }) {
-  const existing = db
-    .prepare('SELECT id, product_id FROM reviews WHERE id = ? AND user_id = ?')
-    .get(reviewId, userId);
-  if (!existing) return null;
+export async function updateUserReview(db, { reviewId, userId, rating, title, comment }) {
+  return withTransaction(
+    async (client) => {
+      const existing = await queryOne(
+        'SELECT id, product_id FROM reviews WHERE id = $1 AND user_id = $2 FOR UPDATE',
+        [reviewId, userId],
+        client
+      );
+      if (!existing) return null;
 
-  db.prepare(
-    'UPDATE reviews SET rating = ?, title = ?, comment = ? WHERE id = ? AND user_id = ?'
-  ).run(rating, title, comment, reviewId, userId);
+      await query(
+        'UPDATE reviews SET rating = $1, title = $2, comment = $3 WHERE id = $4 AND user_id = $5',
+        [rating, title, comment, reviewId, userId],
+        client
+      );
 
-  recalculateProductRating(db, existing.product_id);
-  return existing;
-}
-
-export function deleteUserReview(db, { reviewId, userId }) {
-  const existing = db
-    .prepare('SELECT id, product_id FROM reviews WHERE id = ? AND user_id = ?')
-    .get(reviewId, userId);
-  if (!existing) return false;
-
-  db.prepare('DELETE FROM reviews WHERE id = ? AND user_id = ?').run(
-    reviewId,
-    userId
+      await recalculateProductRating(client, existing.product_id);
+      return existing;
+    },
+    { executor: db }
   );
-  recalculateProductRating(db, existing.product_id);
-  return true;
 }
 
-export function recordRecentlyViewed(db, userId, productId) {
-  db.prepare(`
-    INSERT INTO recently_viewed (user_id, product_id, viewed_at)
-    VALUES (?, ?, datetime('now'))
-    ON CONFLICT(user_id, product_id) DO UPDATE SET viewed_at = datetime('now')
-  `).run(userId, productId);
+export async function deleteUserReview(db, { reviewId, userId }) {
+  return withTransaction(
+    async (client) => {
+      const existing = await queryOne(
+        'SELECT id, product_id FROM reviews WHERE id = $1 AND user_id = $2 FOR UPDATE',
+        [reviewId, userId],
+        client
+      );
+      if (!existing) return false;
+
+      await query(
+        'DELETE FROM reviews WHERE id = $1 AND user_id = $2',
+        [reviewId, userId],
+        client
+      );
+      await recalculateProductRating(client, existing.product_id);
+      return true;
+    },
+    { executor: db }
+  );
 }
 
-export function listRecentlyViewed(db, userId, limit = 8) {
-  const rows = db
-    .prepare(`
-      SELECT p.*, c.name AS category_name
-      FROM recently_viewed rv
-      JOIN products p ON p.id = rv.product_id
-      JOIN categories c ON c.slug = p.category_slug
-      WHERE rv.user_id = ?
-      ORDER BY rv.viewed_at DESC
-      LIMIT ?
-    `)
-    .all(userId, limit);
-
-  return attachImagesToProducts(db, rows.map(formatProductRow));
+export async function recordRecentlyViewed(db, userId, productId) {
+  await query(
+    `INSERT INTO recently_viewed (user_id, product_id, viewed_at)
+     VALUES ($1, $2, NOW())
+     ON CONFLICT (user_id, product_id) DO UPDATE SET viewed_at = NOW()`,
+    [userId, productId],
+    db
+  );
 }
 
-export function getRecommendedProducts(db, userId, limit = 4) {
-  // Gather categories from user's wishlist, recently viewed, and past orders
-  const interestRows = db
-    .prepare(`
-      SELECT p.category_slug, COUNT(*) AS weight
-      FROM (
-        SELECT product_id FROM wishlists WHERE user_id = ?
-        UNION ALL
-        SELECT product_id FROM recently_viewed WHERE user_id = ?
-        UNION ALL
-        SELECT oi.product_id
-        FROM order_items oi
-        JOIN orders o ON o.id = oi.order_id
-        WHERE o.user_id = ?
-      ) activity
-      JOIN products p ON p.id = activity.product_id
-      GROUP BY p.category_slug
-      ORDER BY weight DESC
-    `)
-    .all(userId, userId, userId);
+export async function listRecentlyViewed(db, userId, limit = 8) {
+  const rows = await queryAll(
+    `SELECT p.*, c.name AS category_name
+     FROM recently_viewed rv
+     JOIN products p ON p.id = rv.product_id
+     JOIN categories c ON c.slug = p.category_slug
+     WHERE rv.user_id = $1
+     ORDER BY rv.viewed_at DESC
+     LIMIT $2`,
+    [userId, limit],
+    db
+  );
+
+  const enriched = await attachImagesToProducts(db, rows.map(formatProductRow));
+  return applyActivePromotions(db, enriched);
+}
+
+export async function getRecommendedProducts(db, userId, limit = 4) {
+  const interestRows = await queryAll(
+    `SELECT p.category_slug, COUNT(*)::int AS weight
+     FROM (
+       SELECT product_id FROM wishlists WHERE user_id = $1
+       UNION ALL
+       SELECT product_id FROM recently_viewed WHERE user_id = $1
+       UNION ALL
+       SELECT oi.product_id
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       WHERE o.user_id = $1
+     ) activity
+     JOIN products p ON p.id = activity.product_id
+     GROUP BY p.category_slug
+     ORDER BY weight DESC`,
+    [userId],
+    db
+  );
 
   if (interestRows.length === 0) {
-    const curated = db
-      .prepare(`
-        SELECT p.*, c.name AS category_name
-        FROM products p
-        JOIN categories c ON c.slug = p.category_slug
-        WHERE p.is_featured = 1
-        ORDER BY p.id ASC
-        LIMIT ?
-      `)
-      .all(limit);
+    const curated = await queryAll(
+      `SELECT p.*, c.name AS category_name
+       FROM products p
+       JOIN categories c ON c.slug = p.category_slug
+       WHERE p.is_featured = TRUE AND p.status IN ('active', 'out_of_stock') AND c.is_active = TRUE
+       ORDER BY p.id ASC
+       LIMIT $1`,
+      [limit],
+      db
+    );
 
+    const enriched = await attachImagesToProducts(db, curated.map(formatProductRow));
     return {
       isPersonalized: false,
-      products: attachImagesToProducts(db, curated.map(formatProductRow)),
+      products: await applyActivePromotions(db, enriched),
     };
   }
 
   const preferredSlugs = interestRows.map((r) => r.category_slug);
-  const placeholders = preferredSlugs.map(() => '?').join(',');
+  const personalized = await queryAll(
+    `SELECT p.*, c.name AS category_name
+     FROM products p
+     JOIN categories c ON c.slug = p.category_slug
+     WHERE p.category_slug = ANY($1::text[])
+       AND p.status IN ('active', 'out_of_stock')
+       AND c.is_active = TRUE
+     ORDER BY p.is_featured DESC, p.rating DESC
+     LIMIT $2`,
+    [preferredSlugs, limit],
+    db
+  );
 
-  const personalized = db
-    .prepare(`
-      SELECT p.*, c.name AS category_name
-      FROM products p
-      JOIN categories c ON c.slug = p.category_slug
-      WHERE p.category_slug IN (${placeholders})
-      ORDER BY p.is_featured DESC, p.rating DESC
-      LIMIT ?
-    `)
-    .all(...preferredSlugs, limit);
-
+  const enriched = await attachImagesToProducts(db, personalized.map(formatProductRow));
   return {
     isPersonalized: true,
-    products: attachImagesToProducts(db, personalized.map(formatProductRow)),
+    products: await applyActivePromotions(db, enriched),
   };
 }
 
-export function resolveProductVariant(
+export async function resolveProductVariant(
   db,
   productId,
   { variantId = null, selectedVariant = '', allowInactive = false } = {}
 ) {
-  const activeClause = allowInactive ? '' : 'AND is_active = 1';
+  const activeClause = allowInactive ? '' : 'AND is_active = TRUE';
   if (variantId) {
-    const byId = db
-      .prepare(`SELECT * FROM product_variants WHERE id = ? AND product_id = ? ${activeClause}`)
-      .get(Number(variantId), productId);
+    const byId = await queryOne(
+      `SELECT * FROM product_variants WHERE id = $1 AND product_id = $2 ${activeClause}`,
+      [Number(variantId), productId],
+      db
+    );
     if (byId) return byId;
   }
   const cleanName = String(selectedVariant || '').trim();
   if (cleanName) {
-    const byName = db
-      .prepare(
-        `SELECT * FROM product_variants
-         WHERE product_id = ? ${activeClause}
-           AND (LOWER(variant_name) = LOWER(?) OR LOWER(shade_name) = LOWER(?) OR LOWER(sku) = LOWER(?))
-         LIMIT 1`
-      )
-      .get(productId, cleanName, cleanName, cleanName);
+    const byName = await queryOne(
+      `SELECT * FROM product_variants
+       WHERE product_id = $1 ${activeClause}
+         AND (LOWER(variant_name) = LOWER($2) OR LOWER(shade_name) = LOWER($2) OR LOWER(sku) = LOWER($2))
+       LIMIT 1`,
+      [productId, cleanName],
+      db
+    );
     if (byName) return byName;
   }
   return null;
 }
 
-export function syncProductAggregateStock(db, productId) {
-  const activeVariants = db
-    .prepare(
-      'SELECT variant_name, stock, is_active FROM product_variants WHERE product_id = ? ORDER BY sort_order ASC, id ASC'
-    )
-    .all(productId);
+export async function syncProductAggregateStock(db, productId) {
+  const activeVariants = await queryAll(
+    'SELECT variant_name, stock, is_active FROM product_variants WHERE product_id = $1 ORDER BY sort_order ASC, id ASC',
+    [productId],
+    db
+  );
   if (activeVariants.length === 0) return null;
 
-  const enabled = activeVariants.filter((v) => v.is_active === 1);
+  const enabled = activeVariants.filter((v) => v.is_active === true || v.is_active === 1);
   const totalStock = enabled.reduce((sum, v) => sum + Math.max(0, Number(v.stock || 0)), 0);
   const names = (enabled.length > 0 ? enabled : activeVariants).map((v) => v.variant_name);
 
-  db.prepare(`
-    UPDATE products
-    SET stock = ?,
-        variations_json = ?,
-        shade_or_size = COALESCE(NULLIF(?, ''), shade_or_size),
-        status = CASE
-          WHEN ? <= 0 AND status = 'active' THEN 'out_of_stock'
-          WHEN ? > 0 AND status = 'out_of_stock' THEN 'active'
-          ELSE status
-        END,
-        updated_at = datetime('now')
-    WHERE id = ?
-  `).run(totalStock, JSON.stringify(names), names[0] || '', totalStock, totalStock, productId);
+  await query(
+    `UPDATE products
+     SET stock = $1,
+         variations_json = $2,
+         shade_or_size = COALESCE(NULLIF($3, ''), shade_or_size),
+         status = CASE
+           WHEN $1 <= 0 AND status = 'active' THEN 'out_of_stock'
+           WHEN $1 > 0 AND status = 'out_of_stock' THEN 'active'
+           ELSE status
+         END,
+         updated_at = NOW()
+     WHERE id = $4`,
+    [totalStock, JSON.stringify(names), names[0] || '', productId],
+    db
+  );
 
   return totalStock;
 }
 
-export function attachImagesToProducts(db, products, { includeInactiveVariants = false } = {}) {
+export async function attachImagesToProducts(
+  db,
+  products,
+  { includeInactiveVariants = false } = {}
+) {
   if (!Array.isArray(products) || products.length === 0) return products;
 
-  const allImages = db
-    .prepare(
-      'SELECT id, product_id, image_url, view_label, sort_order FROM product_images ORDER BY product_id ASC, sort_order ASC'
-    )
-    .all();
+  const productIds = products.map((p) => Number(p.id)).filter(Number.isFinite);
+  if (productIds.length === 0) return products;
+
+  const allImages = await queryAll(
+    `SELECT id, product_id, image_url, view_label, sort_order
+     FROM product_images
+     WHERE product_id = ANY($1::int[])
+     ORDER BY product_id ASC, sort_order ASC`,
+    [productIds],
+    db
+  );
 
   const grouped = new Map();
   for (const img of allImages) {
@@ -407,18 +480,26 @@ export function attachImagesToProducts(db, products, { includeInactiveVariants =
     });
   }
 
-  const variantWhere = includeInactiveVariants ? '' : 'WHERE is_active = 1';
-  const allVariants = db
-    .prepare(
-      `SELECT * FROM product_variants ${variantWhere} ORDER BY product_id ASC, sort_order ASC, id ASC`
-    )
-    .all();
+  const variantWhere = includeInactiveVariants
+    ? 'WHERE product_id = ANY($1::int[])'
+    : 'WHERE product_id = ANY($1::int[]) AND is_active = TRUE';
+  const allVariants = await queryAll(
+    `SELECT * FROM product_variants ${variantWhere} ORDER BY product_id ASC, sort_order ASC, id ASC`,
+    [productIds],
+    db
+  );
 
-  const allVariantImages = db
-    .prepare(
-      'SELECT * FROM product_variant_images ORDER BY variant_id ASC, sort_order ASC, id ASC'
-    )
-    .all();
+  const variantIds = allVariants.map((v) => Number(v.id)).filter(Number.isFinite);
+  const allVariantImages =
+    variantIds.length > 0
+      ? await queryAll(
+          `SELECT * FROM product_variant_images
+           WHERE variant_id = ANY($1::int[])
+           ORDER BY variant_id ASC, sort_order ASC, id ASC`,
+          [variantIds],
+          db
+        )
+      : [];
 
   const varImagesMap = new Map();
   for (const vi of allVariantImages) {
@@ -446,7 +527,7 @@ export function attachImagesToProducts(db, products, { includeInactiveVariants =
       sku: v.sku || '',
       swatchColor: v.swatch_color || '#B65D78',
       finishType: v.finish_type || '',
-      price: v.price !== null && v.price !== undefined ? Number(v.price) : null,
+      price: parseNullableMoneyNumber(v.price),
       stock: Number(v.stock ?? 0),
       lowStockThreshold: Number(v.low_stock_threshold ?? 10),
       isActive: Boolean(v.is_active),
@@ -455,9 +536,18 @@ export function attachImagesToProducts(db, products, { includeInactiveVariants =
       swatchImageUrl: v.swatch_image_url || '',
       textureImageUrl: v.texture_image_url || '',
       applicationImageUrl: v.application_image_url || '',
-      swatchPosX: v.swatch_pos_x !== null && v.swatch_pos_x !== undefined ? Number(v.swatch_pos_x) : null,
-      swatchPosY: v.swatch_pos_y !== null && v.swatch_pos_y !== undefined ? Number(v.swatch_pos_y) : null,
-      swatchAngle: v.swatch_angle !== null && v.swatch_angle !== undefined ? Number(v.swatch_angle) : -42,
+      swatchPosX:
+        v.swatch_pos_x !== null && v.swatch_pos_x !== undefined
+          ? Number(v.swatch_pos_x)
+          : null,
+      swatchPosY:
+        v.swatch_pos_y !== null && v.swatch_pos_y !== undefined
+          ? Number(v.swatch_pos_y)
+          : null,
+      swatchAngle:
+        v.swatch_angle !== null && v.swatch_angle !== undefined
+          ? Number(v.swatch_angle)
+          : -42,
       images: varImagesMap.get(v.id) || [],
     });
   }
@@ -470,7 +560,7 @@ export function attachImagesToProducts(db, products, { includeInactiveVariants =
         : [{ id: 0, url: prod.imageUrl, viewLabel: 'Front View', sortOrder: 0 }];
     const variants = (variantsByProd.get(prod.id) || []).map((v) => ({
       ...v,
-      effectivePrice: v.price !== null ? v.price : Number(prod.price),
+      effectivePrice: v.price !== null ? v.price : prod.price,
       originalPrice: prod.originalPrice || null,
       discountPercent: prod.discountPercent || 0,
     }));
@@ -483,23 +573,30 @@ export function attachImagesToProducts(db, products, { includeInactiveVariants =
   });
 }
 
-export function applyActivePromotions(db, products) {
+export async function fetchActivePromotions(db) {
+  return queryAll(
+    `SELECT id, name, discount_type, discount_value, scope_type, product_id, category_slug
+     FROM promotions
+     WHERE is_active = TRUE
+       AND starts_at <= NOW()
+       AND ends_at >= NOW()`,
+    [],
+    db
+  );
+}
+
+export async function applyActivePromotions(db, products, { preloadedPromotions = null } = {}) {
   if (!Array.isArray(products) || products.length === 0) return products;
-  const activePromos = db
-    .prepare(`
-      SELECT id, name, discount_type, discount_value, scope_type, product_id, category_slug
-      FROM promotions
-      WHERE is_active = 1
-        AND datetime(starts_at) <= datetime('now')
-        AND datetime(ends_at) >= datetime('now')
-    `)
-    .all();
+
+  const activePromos = Array.isArray(preloadedPromotions)
+    ? preloadedPromotions
+    : await fetchActivePromotions(db);
 
   if (activePromos.length === 0) return products;
 
   return products.map((prod) => {
-    const basePrice = Number(prod.price);
-    let bestPrice = basePrice;
+    const baseCents = toCents(prod.price);
+    let bestCents = baseCents;
     let appliedPromo = null;
 
     for (const promo of activePromos) {
@@ -509,52 +606,57 @@ export function applyActivePromotions(db, products) {
         (promo.scope_type === 'category' && promo.category_slug === prod.categorySlug);
       if (!matches) continue;
 
-      let candidate = basePrice;
-      if (promo.discount_type === 'percentage') {
-        candidate = Math.max(1, Math.round(basePrice * (1 - promo.discount_value / 100)));
-      } else if (promo.discount_type === 'fixed_php') {
-        candidate = Math.max(1, Number((basePrice - promo.discount_value).toFixed(2)));
-      }
-      if (candidate < bestPrice) {
-        bestPrice = candidate;
+      const candidateCents = applyDiscountToCents(
+        baseCents,
+        promo.discount_type,
+        promo.discount_value
+      );
+      if (candidateCents < bestCents) {
+        bestCents = candidateCents;
         appliedPromo = promo.name;
       }
     }
 
-    if (!appliedPromo || bestPrice >= basePrice) return prod;
+    if (!appliedPromo || bestCents >= baseCents) return prod;
 
-    const listOrigin = prod.originalPrice && prod.originalPrice > bestPrice ? prod.originalPrice : basePrice;
-    const discountPct = Math.round(((listOrigin - bestPrice) / listOrigin) * 100);
+    const existingOriginCents = prod.originalPrice ? toCents(prod.originalPrice) : 0;
+    const listOriginCents =
+      existingOriginCents > bestCents ? existingOriginCents : baseCents;
+    const discountPct = computeDiscountPercent(listOriginCents, bestCents);
+
     const updatedVariants = Array.isArray(prod.variants)
       ? prod.variants.map((v) => {
-          const vBase = v.price !== null ? Number(v.price) : basePrice;
-          let vDiscounted = vBase;
+          const vBaseCents = v.price !== null ? toCents(v.price) : baseCents;
+          let vDiscountedCents = vBaseCents;
           for (const promo of activePromos) {
             const matches =
               promo.scope_type === 'all' ||
               (promo.scope_type === 'product' && Number(promo.product_id) === Number(prod.id)) ||
               (promo.scope_type === 'category' && promo.category_slug === prod.categorySlug);
             if (!matches) continue;
-            const cand =
-              promo.discount_type === 'percentage'
-                ? Math.max(1, Math.round(vBase * (1 - promo.discount_value / 100)))
-                : Math.max(1, Number((vBase - promo.discount_value).toFixed(2)));
-            if (cand < vDiscounted) vDiscounted = cand;
+            const cand = applyDiscountToCents(
+              vBaseCents,
+              promo.discount_type,
+              promo.discount_value
+            );
+            if (cand < vDiscountedCents) vDiscountedCents = cand;
           }
-          const vOrig = vDiscounted < vBase ? vBase : null;
+          const hasVarDiscount = vDiscountedCents < vBaseCents;
           return {
             ...v,
-            effectivePrice: vDiscounted,
-            originalPrice: vOrig,
-            discountPercent: vOrig ? Math.round(((vOrig - vDiscounted) / vOrig) * 100) : 0,
+            effectivePrice: centsToNumber(vDiscountedCents),
+            originalPrice: hasVarDiscount ? centsToNumber(vBaseCents) : null,
+            discountPercent: hasVarDiscount
+              ? computeDiscountPercent(vBaseCents, vDiscountedCents)
+              : 0,
           };
         })
       : prod.variants;
 
     return {
       ...prod,
-      price: bestPrice,
-      originalPrice: listOrigin,
+      price: centsToNumber(bestCents),
+      originalPrice: centsToNumber(listOriginCents),
       discountPercent: Math.max(prod.discountPercent || 0, discountPct),
       activePromotionName: appliedPromo,
       variants: updatedVariants,
@@ -591,15 +693,15 @@ export function formatProductRow(row) {
     howToUse: row.how_to_use,
     shadeOrSize: row.shade_or_size,
     variations: variations.length > 0 ? variations : [row.shade_or_size],
-    price: row.price,
-    originalPrice: row.original_price,
-    costPrice: row.cost_price ?? 0,
-    discountPercent: row.discount_percent,
-    rating: row.rating,
-    reviewCount: row.review_count,
-    stock: row.stock,
-    reservedStock: row.reserved_stock ?? 0,
-    lowStockThreshold: row.low_stock_threshold ?? 10,
+    price: parseMoneyNumber(row.price),
+    originalPrice: parseNullableMoneyNumber(row.original_price),
+    costPrice: parseMoneyNumber(row.cost_price ?? 0),
+    discountPercent: Number(row.discount_percent || 0),
+    rating: parseRatingNumber(row.rating),
+    reviewCount: Number(row.review_count || 0),
+    stock: Number(row.stock ?? 0),
+    reservedStock: Number(row.reserved_stock ?? 0),
+    lowStockThreshold: Number(row.low_stock_threshold ?? 10),
     status: row.status || (row.stock <= 0 ? 'out_of_stock' : 'active'),
     imageUrl: row.image_url,
     swatchCompositionImage: row.swatch_composition_image || '',
@@ -607,7 +709,7 @@ export function formatProductRow(row) {
     isFeatured: Boolean(row.is_featured),
     isBestseller: Boolean(row.is_bestseller),
     isNewArrival: Boolean(row.is_new_arrival),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at || row.created_at,
+    createdAt: toIsoStringOrNull(row.created_at),
+    updatedAt: toIsoStringOrNull(row.updated_at || row.created_at),
   };
 }

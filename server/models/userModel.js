@@ -1,3 +1,6 @@
+import { query, queryOne } from '../config/db.js';
+import { toIsoStringOrNull } from '../services/securityService.js';
+
 export function formatPublicUser(row) {
   if (!row) return null;
   return {
@@ -8,88 +11,97 @@ export function formatPublicUser(row) {
     notifyOrders: row.notify_orders !== undefined ? Boolean(row.notify_orders) : true,
     notifyPromos: row.notify_promos !== undefined ? Boolean(row.notify_promos) : true,
     role: row.role,
-    createdAt: row.created_at,
+    createdAt: toIsoStringOrNull(row.created_at),
   };
 }
 
-export function findUserByEmail(db, email) {
-  return db
-    .prepare(
-      'SELECT id, full_name, email, phone, notify_orders, notify_promos, password_hash, role, account_status, last_login_at, created_at FROM users WHERE email = ?'
-    )
-    .get(email);
+export async function findUserByEmail(db, email) {
+  return queryOne(
+    'SELECT id, full_name, email, phone, notify_orders, notify_promos, password_hash, role, account_status, last_login_at, created_at FROM users WHERE LOWER(email) = LOWER($1)',
+    [email],
+    db
+  );
 }
 
-export function findUserById(db, id) {
-  return db
-    .prepare(
-      'SELECT id, full_name, email, phone, notify_orders, notify_promos, role, created_at FROM users WHERE id = ?'
-    )
-    .get(id);
+export async function findUserById(db, id) {
+  return queryOne(
+    'SELECT id, full_name, email, phone, notify_orders, notify_promos, role, created_at FROM users WHERE id = $1',
+    [id],
+    db
+  );
 }
 
-export function findUserAuthById(db, id) {
-  return db
-    .prepare(
-      'SELECT id, full_name, email, phone, notify_orders, notify_promos, password_hash, role, created_at FROM users WHERE id = ?'
-    )
-    .get(id);
+export async function findUserAuthById(db, id) {
+  return queryOne(
+    'SELECT id, full_name, email, phone, notify_orders, notify_promos, password_hash, role, created_at FROM users WHERE id = $1',
+    [id],
+    db
+  );
 }
 
-export function createUser(db, { fullName, email, passwordHash }) {
-  const result = db
-    .prepare(
-      'INSERT INTO users (full_name, email, password_hash, role) VALUES (?, ?, ?, ?)'
-    )
-    .run(fullName, email, passwordHash, 'customer');
-
-  return findUserById(db, result.lastInsertRowid);
+export async function createUser(db, { fullName, email, passwordHash }) {
+  return queryOne(
+    `INSERT INTO users (full_name, email, password_hash, role)
+     VALUES ($1, $2, $3, 'customer')
+     RETURNING id, full_name, email, phone, notify_orders, notify_promos, role, created_at`,
+    [fullName, email, passwordHash],
+    db
+  );
 }
 
-export function updateUserPassword(db, userId, newPasswordHash) {
-  db.prepare(
-    "UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?"
-  ).run(newPasswordHash, userId);
+export async function updateUserPassword(db, userId, newPasswordHash) {
+  await query(
+    'UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2',
+    [newPasswordHash, userId],
+    db
+  );
 }
 
-export function updateUserEmail(db, userId, newEmail) {
-  db.prepare(
-    "UPDATE users SET email = ?, updated_at = datetime('now') WHERE id = ?"
-  ).run(newEmail, userId);
-  return findUserById(db, userId);
+export async function updateUserEmail(db, userId, newEmail) {
+  return queryOne(
+    `UPDATE users SET email = $1, updated_at = NOW()
+     WHERE id = $2
+     RETURNING id, full_name, email, phone, notify_orders, notify_promos, role, created_at`,
+    [newEmail, userId],
+    db
+  );
 }
 
-export function updateUserProfile(
+export async function updateUserProfile(
   db,
   userId,
   { fullName, phone, notifyOrders, notifyPromos }
 ) {
-  const current = findUserById(db, userId);
+  const current = await findUserById(db, userId);
   if (!current) return null;
 
-  db.prepare(
+  return queryOne(
     `UPDATE users
-     SET full_name = ?,
-         phone = ?,
-         notify_orders = ?,
-         notify_promos = ?,
-         updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(
-    fullName ?? current.full_name,
-    phone !== undefined ? phone : current.phone,
-    notifyOrders !== undefined ? (notifyOrders ? 1 : 0) : current.notify_orders,
-    notifyPromos !== undefined ? (notifyPromos ? 1 : 0) : current.notify_promos,
-    userId
+     SET full_name = $1,
+         phone = $2,
+         notify_orders = $3,
+         notify_promos = $4,
+         updated_at = NOW()
+     WHERE id = $5
+     RETURNING id, full_name, email, phone, notify_orders, notify_promos, role, created_at`,
+    [
+      fullName ?? current.full_name,
+      phone !== undefined ? phone : current.phone,
+      notifyOrders !== undefined ? Boolean(notifyOrders) : Boolean(current.notify_orders),
+      notifyPromos !== undefined ? Boolean(notifyPromos) : Boolean(current.notify_promos),
+      userId,
+    ],
+    db
   );
-  return findUserById(db, userId);
 }
 
-export function createNotification(
+export async function createNotification(
   db,
   { userId, type = 'account', title, message, linkUrl = null }
 ) {
-  db.prepare(
-    'INSERT INTO notifications (user_id, type, title, message, link_url) VALUES (?, ?, ?, ?, ?)'
-  ).run(userId, type, title, message, linkUrl);
+  await query(
+    'INSERT INTO notifications (user_id, type, title, message, link_url) VALUES ($1, $2, $3, $4, $5)',
+    [userId, type, title, message, linkUrl],
+    db
+  );
 }

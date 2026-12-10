@@ -1,4 +1,4 @@
-import { getDb } from '../config/db.js';
+import { getPool } from '../config/db.js';
 import {
   CSRF_COOKIE_NAME,
   SESSION_COOKIE_NAME,
@@ -6,18 +6,18 @@ import {
   verifySignedCsrfToken,
 } from '../services/securityService.js';
 
-export function attachUser(req, res, next) {
+export async function attachUser(req, res, next) {
   try {
     const rawToken = req.cookies?.[SESSION_COOKIE_NAME];
     if (rawToken) {
-      const db = getDb();
-      const user = getSessionUser(db, rawToken);
+      const pool = getPool();
+      const user = await getSessionUser(pool, rawToken, 'customer');
       if (user) {
         req.user = user;
         req.sessionToken = rawToken;
       }
     }
-  } catch (err) {
+  } catch {
     // Do not leak internal errors during optional session lookup
   }
   next();

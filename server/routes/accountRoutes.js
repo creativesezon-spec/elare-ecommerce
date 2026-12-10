@@ -23,37 +23,38 @@ import {
   updateProfile,
 } from '../controllers/accountController.js';
 import { requireAuth } from '../middleware/authMiddleware.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 const router = Router();
 
-router.post('/newsletter', subscribeNewsletter);
-router.post('/contact', submitContactMessage);
+router.post('/newsletter', asyncHandler(subscribeNewsletter));
+router.post('/contact', asyncHandler(submitContactMessage));
 
 router.use(requireAuth);
 
-router.get('/wishlist', getWishlist);
-router.post('/wishlist/:productId', toggleWishlist);
+router.get('/wishlist', asyncHandler(getWishlist));
+router.post('/wishlist/:productId', asyncHandler(toggleWishlist));
 
-router.patch('/profile', updateProfile);
-router.post('/change-password', changePassword);
-router.post('/change-email', changeEmail);
+router.patch('/profile', asyncHandler(updateProfile));
+router.post('/change-password', asyncHandler(changePassword));
+router.post('/change-email', asyncHandler(changeEmail));
 
-router.get('/recently-viewed', getRecentlyViewed);
-router.get('/recommendations', getRecommendations);
+router.get('/recently-viewed', asyncHandler(getRecentlyViewed));
+router.get('/recommendations', asyncHandler(getRecommendations));
 
-router.get('/addresses', getAddresses);
-router.post('/addresses', addAddress);
-router.patch('/addresses/:id', updateAddress);
-router.delete('/addresses/:id', deleteAddress);
-router.post('/addresses/:id/default', setDefaultAddress);
+router.get('/addresses', asyncHandler(getAddresses));
+router.post('/addresses', asyncHandler(addAddress));
+router.patch('/addresses/:id', asyncHandler(updateAddress));
+router.delete('/addresses/:id', asyncHandler(deleteAddress));
+router.post('/addresses/:id/default', asyncHandler(setDefaultAddress));
 
-router.get('/reviews', getMyReviews);
-router.patch('/reviews/:reviewId', editMyReview);
-router.delete('/reviews/:reviewId', removeMyReview);
+router.get('/reviews', asyncHandler(getMyReviews));
+router.patch('/reviews/:reviewId', asyncHandler(editMyReview));
+router.delete('/reviews/:reviewId', asyncHandler(removeMyReview));
 
-router.get('/notifications', getNotifications);
-router.patch('/notifications/:id/read', markNotificationRead);
-router.post('/notifications/read-all', markAllNotificationsRead);
-router.delete('/notifications/:id', deleteNotification);
+router.get('/notifications', asyncHandler(getNotifications));
+router.patch('/notifications/:id/read', asyncHandler(markNotificationRead));
+router.post('/notifications/read-all', asyncHandler(markAllNotificationsRead));
+router.delete('/notifications/:id', asyncHandler(deleteNotification));
 
 export default router;

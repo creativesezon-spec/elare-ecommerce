@@ -1,16 +1,16 @@
-import { getDb } from '../config/db.js';
+import { getPool } from '../config/db.js';
 import { hasPermission, isAdminRole } from '../config/roles.js';
 import {
   ADMIN_SESSION_COOKIE_NAME,
   getSessionUser,
 } from '../services/securityService.js';
 
-export function attachAdmin(req, res, next) {
+export async function attachAdmin(req, res, next) {
   try {
     const rawToken = req.cookies?.[ADMIN_SESSION_COOKIE_NAME];
     if (rawToken) {
-      const db = getDb();
-      const admin = getSessionUser(db, rawToken, 'admin');
+      const pool = getPool();
+      const admin = await getSessionUser(pool, rawToken, 'admin');
       if (admin && isAdminRole(admin.role) && admin.accountStatus === 'active') {
         req.adminUser = admin;
         req.adminSessionToken = rawToken;

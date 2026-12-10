@@ -1,4 +1,4 @@
-import { getDb } from '../config/db.js';
+import { getPool, query, queryOne, withTransaction } from '../config/db.js';
 import { env } from '../config/env.js';
 import {
   createNotification,
@@ -42,9 +42,9 @@ export function getCsrfToken(req, res) {
 
 export async function register(req, res) {
   const { fullName, email, password } = req.validated;
-  const db = getDb();
+  const pool = getPool();
 
-  const existing = findUserByEmail(db, email);
+  const existing = await findUserByEmail(pool, email);
   if (existing) {
     return res.status(409).json({
       error: 'Unable to register with this email address. Please sign in or use another email.',
@@ -52,30 +52,62 @@ export async function register(req, res) {
   }
 
   const passwordHash = await hashPassword(password);
-  const user = createUser(db, { fullName, email, passwordHash });
 
-  createNotification(db, {
-    userId: user.id,
-    type: 'account',
-    title: 'Welcome to Elaré',
-    message:
-      'Your Maison Elaré customer account is ready. Explore our skincare, makeup, and beauty essentials.',
-    linkUrl: '/shop',
-  });
-  createAdminNotification(db, {
-    category: 'customer',
-    severity: 'info',
-    title: 'New Customer Registered',
-    message: `${user.full_name} (${user.email}) joined Elaré.`,
-    linkUrl: '/admin/customers',
-    targetRole: 'super_admin',
-  });
+  const { user, session } = await withTransaction(
+    async (client) => {
+      // Re-check inside transaction in case of concurrent registration
+      const conflictCheck = await findUserByEmail(client, email);
+      if (conflictCheck) {
+        const err = new Error(
+          'Unable to register with this email address. Please sign in or use another email.'
+        );
+        err.statusCode = 409;
+        throw err;
+      }
 
-  const session = createSession(db, {
-    userId: user.id,
-    rememberMe: false,
-    userAgent: req.get('User-Agent'),
-    ipAddress: req.ip,
+      const createdUser = await createUser(client, {
+        fullName,
+        email,
+        passwordHash,
+      });
+
+      await createNotification(client, {
+        userId: createdUser.id,
+        type: 'account',
+        title: 'Welcome to Elaré',
+        message:
+          'Your Maison Elaré customer account is ready. Explore our skincare, makeup, and beauty essentials.',
+        linkUrl: '/shop',
+      });
+      await createAdminNotification(client, {
+        category: 'customer',
+        severity: 'info',
+        title: 'New Customer Registered',
+        message: `${createdUser.full_name} (${createdUser.email}) joined Elaré.`,
+        linkUrl: '/admin/customers',
+        targetRole: 'super_admin',
+      });
+
+      const createdSession = await createSession(client, {
+        userId: createdUser.id,
+        rememberMe: false,
+        sessionScope: 'customer',
+        userAgent: req.get('User-Agent'),
+        ipAddress: req.ip,
+      });
+
+      return { user: createdUser, session: createdSession };
+    },
+    { executor: pool }
+  ).catch((err) => {
+    if (err.code === '23505') {
+      const dupErr = new Error(
+        'Unable to register with this email address. Please sign in or use another email.'
+      );
+      dupErr.statusCode = 409;
+      throw dupErr;
+    }
+    throw err;
   });
 
   res.cookie(
@@ -92,9 +124,9 @@ export async function register(req, res) {
 
 export async function login(req, res) {
   const { email, password, rememberMe } = req.validated;
-  const db = getDb();
+  const pool = getPool();
 
-  const lockout = checkLockoutStatus(db, email);
+  const lockout = await checkLockoutStatus(pool, email);
   if (lockout.isLocked) {
     return res.status(423).json({
       error:
@@ -106,14 +138,14 @@ export async function login(req, res) {
     });
   }
 
-  const user = findUserByEmail(db, email);
+  const user = await findUserByEmail(pool, email);
   const passwordMatches = await verifyPassword(
     password,
     user ? user.password_hash : DUMMY_PASSWORD_HASH
   );
 
   if (!user || !passwordMatches) {
-    const attempt = recordFailedAttempt(db, email, req.ip);
+    const attempt = await recordFailedAttempt(pool, email, req.ip);
 
     if (attempt.locked) {
       return res.status(423).json({
@@ -139,15 +171,24 @@ export async function login(req, res) {
     });
   }
 
-  resetFailedAttempts(db, email);
-  db.prepare("UPDATE users SET last_login_at = datetime('now') WHERE id = ?").run(user.id);
-
-  const session = createSession(db, {
-    userId: user.id,
-    rememberMe,
-    userAgent: req.get('User-Agent'),
-    ipAddress: req.ip,
-  });
+  const session = await withTransaction(
+    async (client) => {
+      await resetFailedAttempts(client, email);
+      await query(
+        'UPDATE users SET last_login_at = NOW() WHERE id = $1',
+        [user.id],
+        client
+      );
+      return createSession(client, {
+        userId: user.id,
+        rememberMe,
+        sessionScope: 'customer',
+        userAgent: req.get('User-Agent'),
+        ipAddress: req.ip,
+      });
+    },
+    { executor: pool }
+  );
 
   res.cookie(
     SESSION_COOKIE_NAME,
@@ -161,18 +202,17 @@ export async function login(req, res) {
   });
 }
 
-export function logout(req, res) {
+export async function logout(req, res) {
   const rawToken = req.cookies?.[SESSION_COOKIE_NAME];
   if (rawToken) {
-    const db = getDb();
-    revokeSession(db, rawToken);
+    try {
+      const pool = getPool();
+      await revokeSession(pool, rawToken);
+    } catch {
+      // Clear client cookie even if session record already expired/removed
+    }
   }
-  res.clearCookie(SESSION_COOKIE_NAME, {
-    httpOnly: true,
-    secure: env.cookieSecure,
-    sameSite: 'lax',
-    path: '/',
-  });
+  res.clearCookie(SESSION_COOKIE_NAME, getCookieOptions());
   return res.json({ message: 'Signed out successfully.' });
 }
 
@@ -180,7 +220,7 @@ export function getMe(req, res) {
   return res.json({ user: req.user || null });
 }
 
-export function forgotPassword(req, res) {
+export async function forgotPassword(req, res) {
   const email = sanitizeText(req.body?.email, 160).toLowerCase();
   if (!isValidEmail(email)) {
     return res
@@ -188,18 +228,20 @@ export function forgotPassword(req, res) {
       .json({ error: 'Please enter a valid email address.' });
   }
 
-  const db = getDb();
-  const user = findUserByEmail(db, email);
+  const pool = getPool();
+  const user = await findUserByEmail(pool, email);
 
   if (user) {
     const rawResetToken = generateRandomToken(32);
     const tokenHash = hashToken(rawResetToken);
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
-    db.prepare(`
-      INSERT INTO password_resets (user_id, token_hash, expires_at)
-      VALUES (?, ?, ?)
-    `).run(user.id, tokenHash, expiresAt);
+    await query(
+      `INSERT INTO password_resets (user_id, token_hash, expires_at)
+       VALUES ($1, $2, $3)`,
+      [user.id, tokenHash, expiresAt],
+      pool
+    );
 
     if (!env.isProduction) {
       console.info(
@@ -231,35 +273,50 @@ export async function resetPassword(req, res) {
     return res.status(400).json({ error: 'Passwords do not match.' });
   }
 
-  const db = getDb();
+  const pool = getPool();
   const tokenHash = hashToken(token);
-  const resetRow = db
-    .prepare(`
-      SELECT pr.id, pr.user_id, pr.expires_at, pr.used_at, u.email
-      FROM password_resets pr
-      JOIN users u ON u.id = pr.user_id
-      WHERE pr.token_hash = ?
-    `)
-    .get(tokenHash);
+  const newHash = await hashPassword(newPassword);
 
-  if (
-    !resetRow ||
-    resetRow.used_at ||
-    Date.parse(resetRow.expires_at) <= Date.now()
-  ) {
+  const result = await withTransaction(
+    async (client) => {
+      const resetRow = await queryOne(
+        `SELECT pr.id, pr.user_id, pr.expires_at, pr.used_at, u.email
+         FROM password_resets pr
+         JOIN users u ON u.id = pr.user_id
+         WHERE pr.token_hash = $1
+         FOR UPDATE OF pr`,
+        [tokenHash],
+        client
+      );
+
+      const expiresMs = resetRow?.expires_at
+        ? resetRow.expires_at instanceof Date
+          ? resetRow.expires_at.getTime()
+          : Date.parse(resetRow.expires_at)
+        : 0;
+
+      if (!resetRow || resetRow.used_at || expiresMs <= Date.now()) {
+        return { invalid: true };
+      }
+
+      await updateUserPassword(client, resetRow.user_id, newHash);
+      await query(
+        'UPDATE password_resets SET used_at = NOW() WHERE id = $1',
+        [resetRow.id],
+        client
+      );
+      await revokeAllUserSessions(client, resetRow.user_id);
+      await resetFailedAttempts(client, resetRow.email);
+      return { invalid: false };
+    },
+    { executor: pool }
+  );
+
+  if (result.invalid) {
     return res
       .status(400)
       .json({ error: 'This password reset link is invalid or has expired.' });
   }
-
-  const newHash = await hashPassword(newPassword);
-  updateUserPassword(db, resetRow.user_id, newHash);
-  db.prepare(
-    "UPDATE password_resets SET used_at = datetime('now') WHERE id = ?"
-  ).run(resetRow.id);
-
-  revokeAllUserSessions(db, resetRow.user_id);
-  resetFailedAttempts(db, resetRow.email);
 
   return res.json({
     message: 'Your password has been reset. Please sign in with your new password.',

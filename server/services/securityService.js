@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import { query, queryOne, withTransaction } from '../config/db.js';
 import { env } from '../config/env.js';
 
 export const SESSION_COOKIE_NAME = 'elare_sid';
@@ -8,6 +9,13 @@ export const CSRF_COOKIE_NAME = 'elare_csrf';
 
 export function normalizeEmail(email) {
   return String(email || '').trim().toLowerCase();
+}
+
+export function toIsoStringOrNull(value) {
+  if (!value) return null;
+  if (value instanceof Date) return value.toISOString();
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : String(value);
 }
 
 export async function hashPassword(plainPassword) {
@@ -75,7 +83,7 @@ export function formatDurationLabel(seconds) {
   return `${seconds} second${seconds === 1 ? '' : 's'}`;
 }
 
-export function checkLockoutStatus(db, email) {
+export async function checkLockoutStatus(db, email) {
   const normalized = normalizeEmail(email);
   if (!normalized) {
     return {
@@ -87,11 +95,11 @@ export function checkLockoutStatus(db, email) {
     };
   }
 
-  const row = db
-    .prepare(
-      'SELECT email, failed_attempts, lockout_count, locked_until FROM auth_lockouts WHERE email = ?'
-    )
-    .get(normalized);
+  const row = await queryOne(
+    'SELECT email, failed_attempts, lockout_count, locked_until FROM auth_lockouts WHERE email = $1',
+    [normalized],
+    db
+  );
 
   if (!row) {
     return {
@@ -104,12 +112,15 @@ export function checkLockoutStatus(db, email) {
   }
 
   if (row.locked_until) {
-    const lockedUntilMs = Date.parse(row.locked_until);
+    const lockedUntilMs =
+      row.locked_until instanceof Date
+        ? row.locked_until.getTime()
+        : Date.parse(row.locked_until);
     const nowMs = Date.now();
     if (Number.isFinite(lockedUntilMs) && lockedUntilMs > nowMs) {
       return {
         isLocked: true,
-        lockedUntil: row.locked_until,
+        lockedUntil: new Date(lockedUntilMs).toISOString(),
         retryAfterSeconds: Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 1000)),
         lockoutCount: row.lockout_count,
         failedAttempts: row.failed_attempts,
@@ -126,87 +137,97 @@ export function checkLockoutStatus(db, email) {
   };
 }
 
-export function recordFailedAttempt(db, email, ipAddress = null) {
+export async function recordFailedAttempt(db, email, ipAddress = null) {
   const normalized = normalizeEmail(email);
-  const nowIso = new Date().toISOString();
+  const nowDate = new Date();
 
-  const existing = db
-    .prepare(
-      'SELECT failed_attempts, lockout_count, locked_until FROM auth_lockouts WHERE email = ?'
-    )
-    .get(normalized);
+  return withTransaction(
+    async (client) => {
+      const existing = await queryOne(
+        'SELECT failed_attempts, lockout_count, locked_until FROM auth_lockouts WHERE email = $1 FOR UPDATE',
+        [normalized],
+        client
+      );
 
-  const nextAttempts = (existing?.failed_attempts || 0) + 1;
-  const currentLockoutCount = existing?.lockout_count || 0;
+      const nextAttempts = (existing?.failed_attempts || 0) + 1;
+      const currentLockoutCount = existing?.lockout_count || 0;
 
-  if (nextAttempts >= 5) {
-    const nextLockoutCount = currentLockoutCount + 1;
-    const durationSeconds = getLockoutDurationSeconds(nextLockoutCount);
-    const lockedUntilIso = new Date(
-      Date.now() + durationSeconds * 1000
-    ).toISOString();
+      if (nextAttempts >= 5) {
+        const nextLockoutCount = currentLockoutCount + 1;
+        const durationSeconds = getLockoutDurationSeconds(nextLockoutCount);
+        const lockedUntilDate = new Date(
+          Date.now() + durationSeconds * 1000
+        );
+        const lockedUntilIso = lockedUntilDate.toISOString();
 
-    db.prepare(`
-      INSERT INTO auth_lockouts (email, failed_attempts, lockout_count, locked_until, last_attempt_at, last_ip)
-      VALUES (?, 5, ?, ?, ?, ?)
-      ON CONFLICT(email) DO UPDATE SET
-        failed_attempts = 5,
-        lockout_count = excluded.lockout_count,
-        locked_until = excluded.locked_until,
-        last_attempt_at = excluded.last_attempt_at,
-        last_ip = excluded.last_ip
-    `).run(normalized, nextLockoutCount, lockedUntilIso, nowIso, ipAddress);
+        await query(
+          `INSERT INTO auth_lockouts (email, failed_attempts, lockout_count, locked_until, last_attempt_at, last_ip)
+           VALUES ($1, 5, $2, $3, $4, $5)
+           ON CONFLICT (email) DO UPDATE SET
+             failed_attempts = 5,
+             lockout_count = EXCLUDED.lockout_count,
+             locked_until = EXCLUDED.locked_until,
+             last_attempt_at = EXCLUDED.last_attempt_at,
+             last_ip = EXCLUDED.last_ip`,
+          [normalized, nextLockoutCount, lockedUntilDate, nowDate, ipAddress],
+          client
+        );
 
-    return {
-      locked: true,
-      failedAttempts: 5,
-      remainingAttempts: 0,
-      lockoutCount: nextLockoutCount,
-      retryAfterSeconds: durationSeconds,
-      lockedUntil: lockedUntilIso,
-      warning: `Too many unsuccessful login attempts. Login has been temporarily locked for ${formatDurationLabel(durationSeconds)}.`,
-    };
-  }
+        return {
+          locked: true,
+          failedAttempts: 5,
+          remainingAttempts: 0,
+          lockoutCount: nextLockoutCount,
+          retryAfterSeconds: durationSeconds,
+          lockedUntil: lockedUntilIso,
+          warning: `Too many unsuccessful login attempts. Login has been temporarily locked for ${formatDurationLabel(durationSeconds)}.`,
+        };
+      }
 
-  db.prepare(`
-    INSERT INTO auth_lockouts (email, failed_attempts, lockout_count, locked_until, last_attempt_at, last_ip)
-    VALUES (?, ?, ?, NULL, ?, ?)
-    ON CONFLICT(email) DO UPDATE SET
-      failed_attempts = excluded.failed_attempts,
-      locked_until = NULL,
-      last_attempt_at = excluded.last_attempt_at,
-      last_ip = excluded.last_ip
-  `).run(normalized, nextAttempts, currentLockoutCount, nowIso, ipAddress);
+      await query(
+        `INSERT INTO auth_lockouts (email, failed_attempts, lockout_count, locked_until, last_attempt_at, last_ip)
+         VALUES ($1, $2, $3, NULL, $4, $5)
+         ON CONFLICT (email) DO UPDATE SET
+           failed_attempts = EXCLUDED.failed_attempts,
+           locked_until = NULL,
+           last_attempt_at = EXCLUDED.last_attempt_at,
+           last_ip = EXCLUDED.last_ip`,
+        [normalized, nextAttempts, currentLockoutCount, nowDate, ipAddress],
+        client
+      );
 
-  let warning = null;
-  const remainingAttempts = 5 - nextAttempts;
+      let warning = null;
+      const remainingAttempts = 5 - nextAttempts;
 
-  if (nextAttempts === 3) {
-    warning =
-      'Security Notice: We noticed multiple unsuccessful login attempts. You have only 2 attempts remaining before your account is temporarily locked.';
-  } else if (nextAttempts === 4) {
-    warning =
-      'Security Notice: Multiple unsuccessful login attempts detected. You have only 1 attempt remaining before your account is temporarily locked.';
-  }
+      if (nextAttempts === 3) {
+        warning =
+          'Security Notice: We noticed multiple unsuccessful login attempts. You have only 2 attempts remaining before your account is temporarily locked.';
+      } else if (nextAttempts === 4) {
+        warning =
+          'Security Notice: Multiple unsuccessful login attempts detected. You have only 1 attempt remaining before your account is temporarily locked.';
+      }
 
-  return {
-    locked: false,
-    failedAttempts: nextAttempts,
-    remainingAttempts,
-    lockoutCount: currentLockoutCount,
-    retryAfterSeconds: 0,
-    lockedUntil: null,
-    warning,
-  };
+      return {
+        locked: false,
+        failedAttempts: nextAttempts,
+        remainingAttempts,
+        lockoutCount: currentLockoutCount,
+        retryAfterSeconds: 0,
+        lockedUntil: null,
+        warning,
+      };
+    },
+    { executor: db }
+  );
 }
 
-export function resetFailedAttempts(db, email) {
+export async function resetFailedAttempts(db, email) {
   const normalized = normalizeEmail(email);
   if (!normalized) return;
-  db.prepare('DELETE FROM auth_lockouts WHERE email = ?').run(normalized);
+  await query('DELETE FROM auth_lockouts WHERE email = $1', [normalized], db);
 }
 
-export function createSession(
+export async function createSession(
   db,
   { userId, rememberMe = false, userAgent = '', ipAddress = '', sessionScope = 'customer' }
 ) {
@@ -215,51 +236,53 @@ export function createSession(
   const maxAgeMs = rememberMe
     ? 30 * 24 * 60 * 60 * 1000
     : 24 * 60 * 60 * 1000;
-  const expiresAt = new Date(Date.now() + maxAgeMs).toISOString();
+  const expiresDate = new Date(Date.now() + maxAgeMs);
 
-  db.prepare(`
-    INSERT INTO sessions (user_id, token_hash, session_scope, remember_me, user_agent, ip_address, expires_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    userId,
-    tokenHash,
-    sessionScope,
-    rememberMe ? 1 : 0,
-    String(userAgent || '').slice(0, 255),
-    String(ipAddress || '').slice(0, 64),
-    expiresAt
+  await query(
+    `INSERT INTO sessions (user_id, token_hash, session_scope, remember_me, user_agent, ip_address, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      userId,
+      tokenHash,
+      sessionScope,
+      Boolean(rememberMe),
+      String(userAgent || '').slice(0, 255),
+      String(ipAddress || '').slice(0, 64),
+      expiresDate,
+    ],
+    db
   );
 
-  return { rawToken, expiresAt, maxAgeMs };
+  return { rawToken, expiresAt: expiresDate.toISOString(), maxAgeMs };
 }
 
-export function getSessionUser(db, rawToken, requiredScope = 'customer') {
+export async function getSessionUser(db, rawToken, requiredScope = 'customer') {
   if (!rawToken || typeof rawToken !== 'string') {
     return null;
   }
   const tokenHash = hashToken(rawToken);
-  const row = db
-    .prepare(`
-      SELECT
-        s.id AS session_id,
-        s.expires_at,
-        s.remember_me,
-        s.session_scope,
-        u.id,
-        u.full_name,
-        u.email,
-        u.phone,
-        u.notify_orders,
-        u.notify_promos,
-        u.role,
-        u.account_status,
-        u.last_login_at,
-        u.created_at
-      FROM sessions s
-      JOIN users u ON u.id = s.user_id
-      WHERE s.token_hash = ?
-    `)
-    .get(tokenHash);
+  const row = await queryOne(
+    `SELECT
+       s.id AS session_id,
+       s.expires_at,
+       s.remember_me,
+       s.session_scope,
+       u.id,
+       u.full_name,
+       u.email,
+       u.phone,
+       u.notify_orders,
+       u.notify_promos,
+       u.role,
+       u.account_status,
+       u.last_login_at,
+       u.created_at
+     FROM sessions s
+     JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = $1`,
+    [tokenHash],
+    db
+  );
 
   if (!row) return null;
 
@@ -268,13 +291,16 @@ export function getSessionUser(db, rawToken, requiredScope = 'customer') {
   }
 
   if (row.account_status && row.account_status !== 'active') {
-    db.prepare('DELETE FROM sessions WHERE id = ?').run(row.session_id);
+    await query('DELETE FROM sessions WHERE id = $1', [row.session_id], db);
     return null;
   }
 
-  const expiresMs = Date.parse(row.expires_at);
+  const expiresMs =
+    row.expires_at instanceof Date
+      ? row.expires_at.getTime()
+      : Date.parse(row.expires_at);
   if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
-    db.prepare('DELETE FROM sessions WHERE id = ?').run(row.session_id);
+    await query('DELETE FROM sessions WHERE id = $1', [row.session_id], db);
     return null;
   }
 
@@ -287,20 +313,20 @@ export function getSessionUser(db, rawToken, requiredScope = 'customer') {
     notifyPromos: Boolean(row.notify_promos),
     role: row.role,
     accountStatus: row.account_status || 'active',
-    lastLoginAt: row.last_login_at || null,
-    createdAt: row.created_at,
+    lastLoginAt: toIsoStringOrNull(row.last_login_at),
+    createdAt: toIsoStringOrNull(row.created_at),
     sessionId: row.session_id,
   };
 }
 
-export function revokeSession(db, rawToken) {
+export async function revokeSession(db, rawToken) {
   if (!rawToken) return;
   const tokenHash = hashToken(rawToken);
-  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+  await query('DELETE FROM sessions WHERE token_hash = $1', [tokenHash], db);
 }
 
-export function revokeAllUserSessions(db, userId) {
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+export async function revokeAllUserSessions(db, userId) {
+  await query('DELETE FROM sessions WHERE user_id = $1', [userId], db);
 }
 
 export function getCookieOptions(maxAgeMs) {
